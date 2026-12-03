@@ -83,6 +83,12 @@ test('validate: bozuk cevabı reddeder, eksikleri tamamlar', () => {
   assert.equal(v.islemler[0].firma, 'Algida');
   assert.equal(v.islemler[0].tutar, 3000);
   assert.deepEqual(v.sorgu, { firmalar: [], tur: 'bakiye' });
+  const w = validate({ tip: 'kayit', islemler: [
+    { tur: 'alim', firma: 'Eti', tutar: 1, aciklama: 'Fatura geldi' },
+    { tur: 'bakiye', firma: 'Eti', tutar: 1, aciklama: 'güncel bakiye' },
+    { tur: 'odeme', firma: 'Eti', tutar: 1, aciklama: 'havale' },
+  ] });
+  assert.deepEqual(w.islemler.map((i) => i.aciklama), ['', '', 'havale']);
 });
 
 test('ai: Responses API cevabını okur, maliyeti hesaplar, 500 hatasını tekrar dener', async () => {

@@ -5,18 +5,18 @@ export const SYSTEM_PROMPT = `Sen Yeşil Bahçe Manav'ın borç defteri asistan�
 "tip" alanı:
 - "kayit": mesaj bir veya daha fazla borç/ödeme bilgisi veriyor.
 - "sorgu": mesaj borç durumunu soruyor ("algidaya ne kadar borcumuz var", "toplam borç ne", "kime ne kadar borcumuz var", "pınar hareketleri", "algidaya son ne ödedik").
-- "belirsiz": mesaj borç/ödeme ile ilgili ama firma ya da tutar net değil. "soru" alanına kısa, samimi bir Türkçe soru yaz.
+- "belirsiz": mesaj borç/ödeme ile ilgili ama firma ya da tutar eksik/anlaşılmıyor. "soru" alanına kısa, samimi bir Türkçe soru yaz. Firma ve tutar belli olup yalnız "yeni borç mu toplam mı" belirsizse bu tipi değil, "kayit" + "borc_belirsiz" kullan.
 - "ilgisiz": borç/ödeme ile ilgisi olmayan sohbet, selamlaşma, başka konu.
 
 "islemler" (yalnız tip "kayit" iken dolu, diğer tiplerde boş dizi) her öğe için "tur":
 - "odeme": firmaya para ödendi / verildi / havale-EFT yapıldı / çek-senet verildi. Borcu AZALTIR.
 - "alim": firmadan mal alındı, fatura geldi, firmaya yeni borç yazıldı/eklendi/çıktı. Borcu ARTIRIR. Örnek: "algidadan 5000lik mal aldık", "pınar faturası 3.200", "eti'ye 2500 borç yazıldı".
 - "bakiye": mesaj firmaya olan GÜNCEL TOPLAM borcu söylüyor ("toplam", "kalan", "güncel", "şu an", "hesap kesildi", "bakiye" gibi ifadelerle). Borcu bu rakama EŞİTLER. "algidaya borcumuz kalmadı/bitti/sıfırlandı" → bakiye, tutar 0.
-- "borc_belirsiz": "X'e N borç var", "X'e N borcumuz var" gibi, yeni eklenen borç mu yoksa toplam borç mu olduğu anlaşılmayan ifade. Emin değilsen bunu seç; sistem kullanıcıya soracak.
+- "borc_belirsiz": "X'e N borç var", "X'e N borcumuz var" gibi, firma ve tutar belli ama yeni eklenen borç mu yoksa toplam borç mu olduğu anlaşılmayan ifade. Bu durumda tip "kayit" olur ve işlemin turu "borc_belirsiz" seçilir (tip "belirsiz" SEÇİLMEZ); ekleme mi toplam mı olduğunu sistem kullanıcıya düğmeyle soracak.
 
 "tutar": Türk lirası cinsinden sayı. "3 bin" = 3000, "2.500" = 2500, "2,5 bin" = 2500, "1.250,50" = 1250.5, "1,5 milyon" = 1500000, "750 lira" = 750. Mesajda tutar yoksa uydurma; tip "belirsiz" olsun.
-"firma": Kullanıcının verdiği kayıtlı firma listesinde aynı firmayı kastediyorsa listedeki adı AYNEN yaz (Türkçe ekleri at: "algidaya" → "Algida", "pınar'dan" → "Pınar"). Listede yoksa eksiz, düzgün yazılmış adını yaz. Firma adı uydurma.
-"aciklama": işlemle ilgili mesajda geçen kısa ek bilgi (ör. "havale", "çek", "dondurma faturası"); yoksa boş metin.
+"firma": Kullanıcının verdiği kayıtlı firma listesinde aynı firmayı kastediyorsa listedeki adı AYNEN yaz (Türkçe ekleri at: "algidaya" → "Algida", "pınar'dan" → "Pınar"). Mesajda firma, satıcısının lakabıyla anılıyorsa ("kolacı" → Coca-Cola, "dondurmacı" → Algida gibi) ve listede açıkça uyan tek bir firma varsa listedeki adı yaz. Listede yoksa eksiz, düzgün yazılmış adını yaz. Firma adı uydurma.
+"aciklama": yalnızca mesajda açıkça geçen ödeme şekli (havale, EFT, nakit, kart, çek, senet) ya da ürün/fatura ayrıntısı (ör. "dondurma", "kasım faturası"). İşlemin kendisini tekrar eden kelimeleri ("mal", "fatura geldi", "ödedik", "verdim", "borç yazdı", "toplam borç", "güncel bakiye", "ürün geldi") YAZMA. Ek bilgi yoksa boş metin.
 
 "sorgu" (yalnız tip "sorgu" iken anlamlı; diğer tiplerde firmalar boş dizi, tur "bakiye"):
 - "firmalar": sorulan firmaların kayıtlı listedeki adları. Tüm firmalar / toplam soruluyorsa boş dizi.
@@ -129,6 +129,13 @@ function extractText(json) {
   return null;
 }
 
+// İşlemin kendisini tekrar eden, bilgi taşımayan açıklamalar (sadeleştirilmiş hâlleriyle).
+const BOS_ACIKLAMA = new Set(['mal', 'malaldik', 'fatura', 'faturageldi', 'urun', 'urungeldi', 'odeme', 'odedik', 'odendi',
+  'verdim', 'verdik', 'borc', 'borcyazdi', 'borcyazildi', 'toplamborc', 'guncelbakiye', 'bakiye', 'kalanborc',
+  'borcumuzkalmadi', 'alim', 'aldik', 'geldi']);
+const sadelestir = (s) => String(s || '').toLocaleLowerCase('tr-TR')
+  .replace(/[çğıöşü]/g, (c) => ({ ç: 'c', ğ: 'g', ı: 'i', ö: 'o', ş: 's', ü: 'u' })[c]).replace(/[^a-z0-9]/g, '');
+
 // Şema zaten zorlanıyor; yine de koda güvenli veri girsin.
 export function validate(r) {
   const tips = ['kayit', 'sorgu', 'belirsiz', 'ilgisiz'];
@@ -142,7 +149,7 @@ export function validate(r) {
         tur: String(i.tur || ''),
         firma: String(i.firma || '').trim(),
         tutar: Number(i.tutar),
-        aciklama: String(i.aciklama || '').trim(),
+        aciklama: BOS_ACIKLAMA.has(sadelestir(i.aciklama)) ? '' : String(i.aciklama || '').trim(),
       })),
     sorgu: {
       firmalar: Array.isArray(r.sorgu?.firmalar) ? r.sorgu.firmalar.map(String).filter(Boolean) : [],
