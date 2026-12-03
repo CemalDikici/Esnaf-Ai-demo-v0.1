@@ -1,0 +1,254 @@
+{
+ "aciklama": "Gerçek OpenAI ile istem denemesi. 'beklenen' birebir doğru cevap; 'kabul' zararsız sayılan diğer cevaplar. Biçim: eval/istem-denemesi.mjs içindeki ozet().",
+ "firmalar": [
+  "Algida",
+  "Pınar",
+  "Eti",
+  "Ülker",
+  "Coca-Cola",
+  "Hal (Mehmet Abi)",
+  "Şölen",
+  "Doritos",
+  "Haribo"
+ ],
+ "vakalar": [
+  {
+   "mesaj": "Algida'ya 3 bin ödedik",
+   "beklenen": "odeme Algida 3000"
+  },
+  {
+   "mesaj": "algidaya 3000 tl ödeme yapıldı havale ile",
+   "beklenen": "odeme Algida 3000 (havale)"
+  },
+  {
+   "mesaj": "pınardan 2.500'lük mal aldık",
+   "beklenen": "alim Pınar 2500"
+  },
+  {
+   "mesaj": "eti faturası geldi 1.250,50",
+   "beklenen": "alim Eti 1250.5"
+  },
+  {
+   "mesaj": "Algida'ya toplam borcumuz 12.000",
+   "beklenen": "bakiye Algida 12000"
+  },
+  {
+   "mesaj": "ülkere borcumuz kalmadı",
+   "beklenen": "bakiye Ülker 0"
+  },
+  {
+   "mesaj": "Algida'ya 5000 borç var",
+   "beklenen": "borc_belirsiz Algida 5000"
+  },
+  {
+   "mesaj": "pınar'a 500 ödedik, etiden 2 bin mal aldık",
+   "beklenen": "odeme Pınar 500 + alim Eti 2000"
+  },
+  {
+   "mesaj": "Torku'dan 4.750 TL'lik ürün geldi",
+   "beklenen": "alim Torku 4750"
+  },
+  {
+   "mesaj": "hal'e mehmet abiye 7 bin verdim",
+   "beklenen": "odeme Hal (Mehmet Abi) 7000"
+  },
+  {
+   "mesaj": "kolacıya 2,5 bin ödendi",
+   "beklenen": "odeme Coca-Cola 2500"
+  },
+  {
+   "mesaj": "Algida'ya ne kadar borcumuz var?",
+   "beklenen": "sorgu bakiye [Algida]"
+  },
+  {
+   "mesaj": "toplam borç ne kadar",
+   "beklenen": "sorgu bakiye []"
+  },
+  {
+   "mesaj": "kime ne kadar borcumuz var",
+   "beklenen": "sorgu bakiye []"
+  },
+  {
+   "mesaj": "eti ve pınar borcu ne durumda",
+   "beklenen": "sorgu bakiye [Eti, Pınar]"
+  },
+  {
+   "mesaj": "algidaya son ne ödedik",
+   "beklenen": "sorgu hareketler [Algida]"
+  },
+  {
+   "mesaj": "günaydın, bugün dükkanı ben açıyorum",
+   "beklenen": "ilgisiz"
+  },
+  {
+   "mesaj": "akşam 8'de kapatırız",
+   "beklenen": "ilgisiz"
+  },
+  {
+   "mesaj": "domatesin kilosu 40 lira oldu",
+   "beklenen": "ilgisiz"
+  },
+  {
+   "mesaj": "algidaya ödeme yaptım",
+   "beklenen": "belirsiz"
+  },
+  {
+   "mesaj": "3000 ödedik",
+   "beklenen": "belirsiz"
+  },
+  {
+   "mesaj": "Eti'nin güncel bakiyesi 8.400",
+   "beklenen": "bakiye Eti 8400"
+  },
+  {
+   "mesaj": "Pınar'a 10 bin çek verdik",
+   "beklenen": "odeme Pınar 10000 (çek)"
+  },
+  {
+   "mesaj": "Algida 1,5 milyon değil 15 bin aldık",
+   "beklenen": "alim Algida 15000"
+  },
+  {
+   "mesaj": "ülker 2500 borç yazdı",
+   "beklenen": "alim Ülker 2500",
+   "kabul": [
+    "borc_belirsiz Ülker 2500"
+   ]
+  },
+  {
+   "mesaj": "Pınar'a 6.200 borcumuz var",
+   "beklenen": "borc_belirsiz Pınar 6200"
+  },
+  {
+   "mesaj": "eti 3 bin borç",
+   "beklenen": "borc_belirsiz Eti 3000"
+  },
+  {
+   "mesaj": "Algidaya bugün nakit 1500 verdik",
+   "beklenen": "odeme Algida 1500 (nakit)"
+  },
+  {
+   "mesaj": "coca colaya kasım faturası 4800",
+   "beklenen": "alim Coca-Cola 4800 (kasım faturası)"
+  },
+  {
+   "mesaj": "Algida'ya 2 bin ödedik kalan borç 4 bin",
+   "beklenen": "odeme Algida 2000",
+   "kabul": [
+    "odeme Algida 2000 + bakiye Algida 4000"
+   ]
+  },
+  {
+   "mesaj": "Algida her salı ve cuma gelir",
+   "beklenen": "takvim ayarla Algida Sal,Cum"
+  },
+  {
+   "mesaj": "pınar perşembeleri uğrar",
+   "beklenen": "takvim ayarla Pınar Per"
+  },
+  {
+   "mesaj": "eti cumartesi de gelir",
+   "beklenen": "takvim ekle Eti Cmt"
+  },
+  {
+   "mesaj": "coca cola artık gelmiyor",
+   "beklenen": "takvim kaldir Coca-Cola"
+  },
+  {
+   "mesaj": "hal her gün geliyor",
+   "beklenen": "takvim ayarla Hal (Mehmet Abi) Pzt,Sal,Çar,Per,Cum,Cmt,Paz"
+  },
+  {
+   "mesaj": "torku hafta içi her gün gelir",
+   "beklenen": "takvim ayarla Torku Pzt,Sal,Çar,Per,Cum"
+  },
+  {
+   "mesaj": "Algida bugün gelmedi",
+   "beklenen": "ilgisiz"
+  },
+  {
+   "mesaj": "pınar yarın gelecek",
+   "beklenen": "ilgisiz"
+  },
+  {
+   "mesaj": "ülker pazartesi ve perşembe, eti çarşamba gelir",
+   "beklenen": "takvim ayarla Ülker Pzt,Per + ayarla Eti Çar"
+  },
+  {
+   "mesaj": "pazar günü dükkan kapalı",
+   "beklenen": "ilgisiz"
+  },
+  {
+   "mesaj": "Algida pazartesi gelip siparişi yazıyor parayı alıyor, malı ertesi gün getiriyor",
+   "beklenen": "takvim ayarla Algida Pzt t1 siparis"
+  },
+  {
+   "mesaj": "Pınar salı gelir siparişi yazar gider, ertesi gün malı bırakıp ödemeyi alır",
+   "beklenen": "takvim ayarla Pınar Sal t1 teslim"
+  },
+  {
+   "mesaj": "eti çarşamba gelir siparişi alır malı hemen bırakır parayı alır",
+   "beklenen": "takvim ayarla Eti Çar t0 teslim"
+  },
+  {
+   "mesaj": "ülker cuma gelip malı yazıyor iki gün sonra malı bırakıp parayı alıyor",
+   "beklenen": "takvim ayarla Ülker Cum t2 teslim"
+  },
+  {
+   "mesaj": "coca cola peşin çalışıyor, malı ertesi gün getiriyor",
+   "beklenen": "takvim yalniz_akis Coca-Cola t1 siparis"
+  },
+  {
+   "mesaj": "torku ödemeyi teslimde alıyor",
+   "beklenen": "takvim yalniz_akis Torku teslim"
+  },
+  {
+   "mesaj": "pınar salı siparişi yazar perşembe getirir parayı da o zaman alır",
+   "beklenen": "takvim ayarla Pınar Sal t2 teslim"
+  },
+  {
+   "mesaj": "Coca-Cola'ya 4000'lik sipariş verdik",
+   "beklenen": "alim Coca-Cola 4000",
+   "kabul": [
+    "alim Coca-Cola 4000 (sipariş)"
+   ]
+  },
+  {
+   "mesaj": "kolacı geldi 4 bin sipariş yazdı",
+   "beklenen": "alim Coca-Cola 4000",
+   "kabul": [
+    "alim Coca-Cola 4000 (sipariş)"
+   ]
+  },
+  {
+   "mesaj": "Haribo'ya 1500 ödedik",
+   "beklenen": "odeme Haribo 1500"
+  },
+  {
+   "mesaj": "Haribo 5000'lik mal bıraktı 3000 ödedik",
+   "beklenen": "alim Haribo 5000 + odeme Haribo 3000"
+  },
+  {
+   "mesaj": "Doritos'a 2000 peşin ödedik malı yarın getirecek",
+   "beklenen": "odeme Doritos 2000",
+   "kabul": [
+    "odeme Doritos 2000 (peşin)"
+   ]
+  },
+  {
+   "mesaj": "şölen geldi 2500 lik mal bıraktı parasını verdik",
+   "beklenen": "alim Şölen 2500 + odeme Şölen 2500"
+  },
+  {
+   "mesaj": "Doritos'a 2000 peşin ödedik, malı yarın getirecek",
+   "beklenen": "odeme Doritos 2000",
+   "kabul": [
+    "odeme Doritos 2000 (peşin)"
+   ]
+  },
+  {
+   "mesaj": "pınar yarın gelecek 3000 hazırlayın",
+   "beklenen": "belirsiz"
+  }
+ ]
+}

@@ -1,7 +1,7 @@
 {
-  "name": "manav-borc",
-  "version": "1.0.0",
-  "description": "Yeşil Bahçe Manav — Telegram grubundan borç/ödeme takibi",
+  "name": "esnaf-ai-demo",
+  "version": "0.1.0",
+  "description": "Esnaf AI demo v0.1 — Yeşil Bahçe Manav: Telegram grubundan tedarikçi borç/ödeme takibi ve sabah toptancı mesajı",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/index.js",
-    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\""
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\"",
+    "istem-denemesi": "node --disable-warning=ExperimentalWarning eval/istem-denemesi.mjs"
   }
 }
