@@ -1,0 +1,423 @@
+// Bot mantığı: Telegram güncellemesini alır, kaydeder/cevaplar.
+// Bağımlılıklar (db, tg, ai) dışarıdan verilir; testlerde sahteleri kullanılır.
+import { matchFirm, displayName, norm } from './text.js';
+import { toKurus, formatTL, MAX_TL } from './money.js';
+
+// Yapay zekâya yalnız borç/ödeme ile ilgili olabilecek mesajlar gider (gereksiz maliyet olmasın).
+const RELEVANT = /\d|bor[çc]|[öo]de|kaç|kac|ne kadar|toplam|kalan|hesap|\bbin\b|milyon|fatura|havale|eft|\bçek\b|senet|bakiye|hareket|mal ald|alacak/i;
+
+const DATE_FMT = new Intl.DateTimeFormat('tr-TR', {
+  timeZone: 'Europe/Istanbul', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+});
+const fmtDate = (iso) => DATE_FMT.format(new Date(iso));
+
+export const HELP = `📒 Borç defteri botu
+
+Gruba normal yazmanız yeterli, örnekler:
+• "Algida'ya 3 bin ödedik"
+• "Pınar'dan 2.500 TL'lik mal aldık"
+• "Eti'ye toplam borcumuz 12.000"  (borcu bu rakama eşitler)
+• "Algida'ya 5000 borç var"  (eklensin mi, toplam mı diye düğmeyle sorarım)
+• "Algida'ya ne kadar borcumuz var?" / "Toplam borç ne kadar?"
+• "Algida hareketleri"
+
+Komutlar:
+/ozet — bütün firmalar ve toplam borç
+/firma Algida — tek firmanın borcu ve son hareketleri
+/geri — son yazdığınız mesajdaki kayıtları siler
+/sil 12 — 12 numaralı kaydı siler
+/adlandir Eski ad > Yeni ad — firma adını düzeltir
+/birlestir Yanlış ad > Doğru ad — aynı firmanın iki kaydını birleştirir
+/maliyet — bu ayki yapay zekâ maliyeti
+/yardim — bu mesaj
+
+Silinen kayıtlar tamamen yok olmaz, iz olarak saklanır.`;
+
+export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Date() }) {
+  let username = cfg.botUsername || '';
+  const allowed = (chatId) => cfg.allowedChatIds.includes(Number(chatId));
+  const warnedChats = new Set();
+
+  async function reply(msg, text, opts = {}) {
+    return tg.send(msg.chat.id, text, { replyTo: msg.message_id, ...opts });
+  }
+
+  async function handleUpdate(u) {
+    if (u.message) return handleMessage(u.message);
+    if (u.edited_message) return handleEdit(u.edited_message);
+    if (u.callback_query) return handleCallback(u.callback_query);
+    if (u.my_chat_member) return handleMembership(u.my_chat_member);
+  }
+
+  // ---------------------------------------------------------------- mesaj
+  async function handleMessage(msg) {
+    const chatId = msg.chat?.id;
+    if (msg.migrate_to_chat_id) {
+      log('grup_numarasi_degisti', { eski: chatId, yeni: msg.migrate_to_chat_id });
+      return;
+    }
+    if (msg.from?.is_bot) return;
+    const text = String(msg.text ?? msg.caption ?? '').trim();
+    if (!text) return;
+    const cmd = parseCommand(text, username);
+    if (cmd === false) return; // başka bir bota yazılmış komut
+
+    if (!allowed(chatId)) {
+      if (cmd?.name === 'kimlik') await reply(msg, `Bu sohbetin numarası: ${chatId}`);
+      if (!warnedChats.has(chatId)) {
+        warnedChats.add(chatId);
+        log('yetkisiz_sohbet', { chatId, tur: msg.chat?.type, baslik: msg.chat?.title || null });
+      }
+      return;
+    }
+    if (db.isProcessed(chatId, msg.message_id)) return;
+    try {
+      if (cmd) await handleCommand(msg, cmd);
+      else await handleFreeText(msg, text);
+    } finally {
+      db.markProcessed(chatId, msg.message_id);
+    }
+  }
+
+  async function handleFreeText(msg, text) {
+    const firms = db.firms();
+    const n = norm(text);
+    const mentionsFirm = firms.some((f) => f.norm.length >= 3 && n.includes(f.norm));
+    if (!RELEVANT.test(text) && !mentionsFirm) return;
+
+    let parsed;
+    try {
+      const r = await ai.parse(text, firms.map((f) => f.name));
+      parsed = r.result;
+      db.logAi({ chatId: msg.chat.id, messageId: msg.message_id, model: ai.model, ...r.usage, ok: true, result: parsed });
+    } catch (e) {
+      db.logAi({ chatId: msg.chat.id, messageId: msg.message_id, model: ai.model, ok: false, error: e.message });
+      log('yapay_zeka_hatasi', { messageId: msg.message_id, hata: e.message });
+      await reply(msg, '⚠️ Bu mesajı şu an işleyemedim (yapay zekâ cevap vermedi), KAYDEDİLMEDİ. Birazdan tekrar yazar mısınız?');
+      return;
+    }
+
+    if (parsed.tip === 'ilgisiz') return;
+    if (parsed.tip === 'belirsiz' || (parsed.tip === 'kayit' && !parsed.islemler.length)) {
+      await reply(msg, `🤔 ${parsed.soru || 'Tam anlayamadım. Firma ve tutarı yazar mısınız? Örnek: "Algida\'ya 3.000 TL ödedik"'}`);
+      return;
+    }
+    if (parsed.tip === 'sorgu') {
+      await reply(msg, answerQuery(parsed.sorgu));
+      return;
+    }
+    await record(msg, text, parsed.islemler);
+  }
+
+  async function record(msg, text, ops) {
+    const user = userName(msg.from);
+    const lines = [];
+    const warnings = [];
+    const asks = [];
+    db.tx(() => {
+      for (const op of ops) {
+        const name = op.firma;
+        const amount = toKurus(op.tutar);
+        if (!name) {
+          warnings.push('⚠️ Bir işlemde firma adı anlaşılmadı, kaydetmedim.');
+          continue;
+        }
+        const zeroOk = op.tur === 'bakiye';
+        if (!Number.isFinite(amount) || amount < 0 || amount > MAX_TL * 100 || (amount === 0 && !zeroOk)) {
+          warnings.push(`⚠️ ${name}: tutar anlaşılmadı, kaydetmedim.`);
+          continue;
+        }
+        if (!['alim', 'odeme', 'bakiye', 'borc_belirsiz'].includes(op.tur)) {
+          warnings.push(`⚠️ ${name}: işlem türü anlaşılmadı, kaydetmedim.`);
+          continue;
+        }
+        let firm = matchFirm(name, db.firms());
+        let isNew = false;
+        if (!firm) {
+          firm = db.createFirm(displayName(name), user);
+          isNew = true;
+          db.audit('firma_olusturuldu', user, { firma: firm.name, uid: firm.uid });
+        }
+        let kind = op.tur;
+        if (kind === 'borc_belirsiz') {
+          // Hiç hareketi olmayan firmada "ekle" ile "toplam" aynı sonucu verir; sormaya gerek yok.
+          if (db.firmHasEntries(firm.id)) {
+            const p = db.addPending({
+              chatId: msg.chat.id, messageId: msg.message_id, userId: msg.from?.id, userName: user,
+              rawText: text, firmId: firm.id, amountKurus: amount, note: op.aciklama,
+            });
+            asks.push({ id: p.id, firm, amount, balance: db.balanceOf(firm.id) });
+            continue;
+          }
+          kind = 'alim';
+        }
+        const before = db.balanceOf(firm.id);
+        const e = db.addEntry({
+          firmId: firm.id, kind, amountKurus: amount, note: op.aciklama, chatId: msg.chat.id,
+          messageId: msg.message_id, userId: msg.from?.id, userName: user, rawText: text,
+        });
+        const after = db.balanceOf(firm.id);
+        log('kayit', { no: e.no, uid: e.uid, firmaUid: firm.uid, tur: kind, kurus: amount });
+        lines.push(entryLine(e.no, firm.name, isNew, kind, amount, before, after, op.aciklama));
+      }
+      db.markProcessed(msg.chat.id, msg.message_id);
+    });
+
+    const parts = [];
+    if (lines.length) parts.push(`✅ Kaydettim (${user}):\n${lines.join('\n')}`);
+    if (warnings.length) parts.push(warnings.join('\n'));
+    if (lines.length) parts.push('Yanlışsa: /geri (bu mesajdaki kayıtları siler) ya da /sil <no>');
+    if (parts.length) await reply(msg, parts.join('\n\n'));
+
+    for (const a of asks) {
+      const plus = formatTL(a.balance + a.amount);
+      await reply(msg,
+        `❓ ${a.firm.name} için ${formatTL(a.amount)}: yeni borç mu eklendi, yoksa toplam borcumuz artık bu mu?\nŞu anki borç: ${formatTL(a.balance)}`,
+        {
+          buttons: [
+            [
+              { text: `➕ Ekle (${plus} olur)`, callback_data: `p:${a.id}:e` },
+              { text: `🟰 Toplam ${formatTL(a.amount)}`, callback_data: `p:${a.id}:t` },
+            ],
+            [{ text: '✖️ Vazgeç', callback_data: `p:${a.id}:x` }],
+          ],
+        });
+    }
+  }
+
+  // ---------------------------------------------------------------- sorgu
+  function answerQuery({ firmalar, tur }) {
+    if (!firmalar.length) return summaryText();
+    const firms = db.firms();
+    const out = [];
+    for (const name of firmalar) {
+      const f = matchFirm(name, firms);
+      if (!f) {
+        out.push(`"${name}" adında kayıtlı firma yok.${firms.length ? ' Kayıtlı firmalar: ' + firms.map((x) => x.name).join(', ') : ''}`);
+        continue;
+      }
+      out.push(tur === 'hareketler' ? historyText(f) : `${f.name}: ${balanceWords(db.balanceOf(f.id))}`);
+    }
+    return out.join('\n\n');
+  }
+
+  function summaryText() {
+    const all = db.balances().filter((f) => f.hasEntries);
+    if (!all.length) return 'Henüz hiç kayıt yok.';
+    const debts = all.filter((f) => f.balance > 0).sort((a, b) => b.balance - a.balance);
+    const credits = all.filter((f) => f.balance < 0);
+    const zero = all.filter((f) => f.balance === 0);
+    const total = debts.reduce((s, f) => s + f.balance, 0);
+    const lines = [`📒 Borç durumu (${fmtDate(now().toISOString())})`];
+    for (const f of debts) lines.push(`• ${f.name}: ${formatTL(f.balance)}`);
+    if (!debts.length) lines.push('Hiçbir firmaya borç yok ✅');
+    lines.push('', `Toplam borç: ${formatTL(total)}`);
+    if (credits.length) lines.push(`Fazla ödenen (alacaklıyız): ${credits.map((f) => `${f.name} ${formatTL(-f.balance)}`).join(', ')}`);
+    if (zero.length) lines.push(`Borcu olmayan: ${zero.map((f) => f.name).join(', ')}`);
+    return lines.join('\n');
+  }
+
+  function historyText(f, limit = 10) {
+    const rows = db.history(f.id, limit);
+    const lines = [`📜 ${f.name} — son ${rows.length} hareket`];
+    for (const r of rows) {
+      const sign = r.kind === 'alim' ? `alım +${formatTL(r.amount_kurus)}`
+        : r.kind === 'odeme' ? `ödeme −${formatTL(r.amount_kurus)}`
+          : `toplam borç = ${formatTL(r.amount_kurus)}`;
+      lines.push(`#${r.no} ${fmtDate(r.created_at)} · ${r.user_name || '?'} · ${sign}${r.note ? ` (${r.note})` : ''}`);
+    }
+    if (!rows.length) lines.push('Hareket yok.');
+    lines.push(`Şu an: ${balanceWords(db.balanceOf(f.id))}`);
+    return lines.join('\n');
+  }
+
+  // ---------------------------------------------------------------- komutlar
+  async function handleCommand(msg, { name, args }) {
+    const user = userName(msg.from);
+    switch (name) {
+      case 'start':
+      case 'help':
+      case 'yardim':
+        return reply(msg, HELP);
+      case 'kimlik':
+        return reply(msg, `Bu sohbetin numarası: ${msg.chat.id}`);
+      case 'ozet':
+      case 'borclar':
+        return reply(msg, summaryText());
+      case 'firma': {
+        if (!args) return reply(msg, 'Kullanım: /firma Algida');
+        const f = matchFirm(args, db.firms());
+        return reply(msg, f ? historyText(f, 15) : `"${args}" adında kayıtlı firma yok.`);
+      }
+      case 'sil': {
+        const no = Number(String(args).replace(/^#/, ''));
+        if (!Number.isInteger(no) || no <= 0) return reply(msg, 'Kullanım: /sil 12');
+        const e = db.entry(no);
+        if (!e || e.chat_id !== msg.chat.id) return reply(msg, `#${no} numaralı kayıt bulunamadı.`);
+        if (e.deleted_at) return reply(msg, `#${no} zaten silinmiş.`);
+        db.tx(() => {
+          db.deleteEntry(no, user);
+          db.audit('kayit_silindi', user, { no, uid: e.uid });
+        });
+        log('kayit_silindi', { no, uid: e.uid });
+        return reply(msg, `🗑 Silindi: ${entrySummary(e)}\n${e.firm_name}: ${balanceWords(db.balanceOf(e.firm_id))}`);
+      }
+      case 'geri': {
+        const rows = db.lastEntriesOfUser(msg.chat.id, msg.from?.id);
+        if (!rows.length) return reply(msg, 'Silinecek kaydınız yok.');
+        db.tx(() => {
+          for (const e of rows) {
+            db.deleteEntry(e.no, user);
+            db.audit('kayit_silindi', user, { no: e.no, uid: e.uid, komut: 'geri' });
+          }
+        });
+        log('geri_alindi', { nolar: rows.map((e) => e.no) });
+        const firmIds = [...new Set(rows.map((e) => e.firm_id))];
+        const after = firmIds.map((id) => `${db.firmById(id).name}: ${balanceWords(db.balanceOf(id))}`);
+        return reply(msg, `↩️ Geri alındı:\n${rows.map((e) => '• ' + entrySummary(e)).join('\n')}\n\n${after.join('\n')}`);
+      }
+      case 'adlandir': {
+        const [a, b] = splitArrow(args);
+        if (!a || !b) return reply(msg, 'Kullanım: /adlandir Eski ad > Yeni ad');
+        const firms = db.firms();
+        const f = matchFirm(a, firms);
+        if (!f) return reply(msg, `"${a}" adında kayıtlı firma yok.`);
+        const clash = firms.find((x) => x.id !== f.id && x.norm === norm(b));
+        if (clash) return reply(msg, `"${clash.name}" zaten kayıtlı. İkisini birleştirmek için: /birlestir ${f.name} > ${clash.name}`);
+        const newName = displayName(b);
+        db.tx(() => {
+          db.renameFirm(f.id, newName);
+          db.audit('firma_adlandirildi', user, { uid: f.uid, eski: f.name, yeni: newName });
+        });
+        return reply(msg, `✏️ "${f.name}" artık "${newName}".`);
+      }
+      case 'birlestir': {
+        const [a, b] = splitArrow(args);
+        if (!a || !b) return reply(msg, 'Kullanım: /birlestir Yanlış ad > Doğru ad');
+        const firms = db.firms();
+        const from = matchFirm(a, firms);
+        const to = matchFirm(b, firms);
+        if (!from) return reply(msg, `"${a}" adında kayıtlı firma yok.`);
+        if (!to) return reply(msg, `"${b}" adında kayıtlı firma yok.`);
+        if (from.id === to.id) return reply(msg, 'İkisi zaten aynı firma.');
+        db.tx(() => {
+          db.mergeFirms(from.id, to.id);
+          db.audit('firma_birlestirildi', user, { kaynak: from.uid, kaynakAd: from.name, hedef: to.uid, hedefAd: to.name });
+        });
+        return reply(msg, `🔗 "${from.name}" kayıtları "${to.name}" altına taşındı.\n${to.name}: ${balanceWords(db.balanceOf(to.id))}`);
+      }
+      case 'maliyet': {
+        const d = now();
+        const monthStart = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)).toISOString();
+        const c = db.aiCostSince(monthStart);
+        return reply(msg, `Bu ay yapay zekâ: ${c.n} mesaj, yaklaşık ${c.cost.toFixed(4)} $`);
+      }
+      default:
+        return undefined; // bilinmeyen komut: sessiz kal
+    }
+  }
+
+  // ---------------------------------------------------------------- düzenleme / düğme / üyelik
+  async function handleEdit(msg) {
+    if (!allowed(msg.chat?.id)) return;
+    const rows = db.entriesOfMessage(msg.chat.id, msg.message_id);
+    if (!rows.length) return;
+    await reply(msg, `✏️ Bu mesaj düzenlendi ama kayıtlar (${rows.map((r) => '#' + r.no).join(', ')}) eski hâliyle duruyor. Değiştirmek için /geri ya da /sil ile silip yeniden yazın.`);
+  }
+
+  async function handleCallback(cq) {
+    const chatId = cq.message?.chat?.id;
+    const m = /^p:(\d+):([etx])$/.exec(cq.data || '');
+    if (!allowed(chatId) || !m) return tg.answerCallback(cq.id);
+    const id = Number(m[1]);
+    const choice = m[2];
+    const p = db.pending(id);
+    if (!p || p.chat_id !== chatId) return tg.answerCallback(cq.id, 'Bu soru bulunamadı.');
+    if (p.resolved_at) return tg.answerCallback(cq.id, 'Bu soru zaten cevaplandı.');
+    const user = userName(cq.from);
+    const firm = db.firmById(p.firm_id);
+    let text;
+    db.tx(() => {
+      if (choice === 'x') {
+        db.resolvePending(id, 'iptal', user, null);
+        text = `✖️ Vazgeçildi (${user}): ${firm.name} ${formatTL(p.amount_kurus)} kaydedilmedi.`;
+        return;
+      }
+      const kind = choice === 'e' ? 'alim' : 'bakiye';
+      const before = db.balanceOf(firm.id);
+      const e = db.addEntry({
+        firmId: firm.id, kind, amountKurus: p.amount_kurus, note: p.note, chatId, messageId: p.message_id,
+        userId: p.user_id, userName: p.user_name, rawText: p.raw_text, source: 'dugme',
+      });
+      db.resolvePending(id, kind, user, e.no);
+      const after = db.balanceOf(firm.id);
+      log('kayit', { no: e.no, uid: e.uid, firmaUid: firm.uid, tur: kind, kurus: p.amount_kurus, dugme: user });
+      text = `✅ Kaydettim (${user} seçti):\n${entryLine(e.no, firm.name, false, kind, p.amount_kurus, before, after, p.note)}\n\nYanlışsa: /sil ${e.no}`;
+    });
+    await tg.answerCallback(cq.id, 'Tamam');
+    try {
+      await tg.edit(chatId, cq.message.message_id, text);
+    } catch {
+      await tg.send(chatId, text);
+    }
+  }
+
+  async function handleMembership(upd) {
+    const st = upd.new_chat_member?.status;
+    const chat = upd.chat;
+    log('bot_uyelik', { chatId: chat?.id, baslik: chat?.title || null, durum: st, yetkili: allowed(chat?.id) });
+    if ((st === 'member' || st === 'administrator') && !allowed(chat?.id) && chat?.id) {
+      await tg.send(chat.id, `Merhaba! Bu grup henüz yetkili değil. Kurulumu yapan kişiye şu numarayı verin: ${chat.id}`);
+    }
+  }
+
+  return {
+    handleUpdate,
+    setUsername(u) { username = u; },
+  };
+}
+
+// ---------------------------------------------------------------- yardımcılar
+export function parseCommand(text, botUsername) {
+  const m = /^\/([A-Za-zÇĞİÖŞÜçğıöşü_]+)(?:@(\w+))?(?:\s+([\s\S]*))?$/.exec(text.trim());
+  if (!m) return null;
+  if (m[2] && botUsername && m[2].toLowerCase() !== botUsername.toLowerCase()) return false;
+  return { name: norm(m[1]), args: (m[3] || '').trim() };
+}
+
+function splitArrow(s) {
+  const i = String(s).indexOf('>');
+  if (i < 0) return [null, null];
+  return [s.slice(0, i).trim(), s.slice(i + 1).trim()];
+}
+
+export function userName(from) {
+  if (!from) return '?';
+  const n = [from.first_name, from.last_name].filter(Boolean).join(' ').trim();
+  return n || from.username || String(from.id);
+}
+
+export function balanceWords(kurus) {
+  if (kurus > 0) return `borç ${formatTL(kurus)}`;
+  if (kurus < 0) return `borç yok, fazla ödeme ${formatTL(-kurus)} (alacaklıyız)`;
+  return 'borç yok ✅';
+}
+
+function afterWords(kurus) {
+  if (kurus > 0) return `kalan borç ${formatTL(kurus)}`;
+  if (kurus < 0) return `fazla ödeme ${formatTL(-kurus)} (alacaklıyız)`;
+  return 'borç kalmadı ✅';
+}
+
+export function entryLine(no, firm, isNew, kind, amount, before, after, note) {
+  const tag = isNew ? ' 🆕' : '';
+  const n = note ? ` (${note})` : '';
+  if (kind === 'alim') return `• #${no} ${firm}${tag} — borç eklendi +${formatTL(amount)}${n} → toplam borç ${formatTL(after)}`;
+  if (kind === 'odeme') return `• #${no} ${firm}${tag} — ödeme ${formatTL(amount)}${n} → ${afterWords(after)}`;
+  return `• #${no} ${firm}${tag} — toplam borç ${formatTL(amount)} olarak güncellendi${n} (önceki: ${formatTL(before)})`;
+}
+
+function entrySummary(e) {
+  const k = e.kind === 'alim' ? 'alım' : e.kind === 'odeme' ? 'ödeme' : 'toplam borç';
+  return `#${e.no} ${e.firm_name} ${k} ${formatTL(e.amount_kurus)}`;
+}

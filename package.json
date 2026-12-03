@@ -1,0 +1,14 @@
+{
+  "name": "manav-borc",
+  "version": "1.0.0",
+  "description": "Yeşil Bahçe Manav — Telegram grubundan borç/ödeme takibi",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/index.js",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\""
+  }
+}

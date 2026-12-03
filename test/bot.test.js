@@ -1,0 +1,260 @@
+import { test, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { openDb } from '../src/db.js';
+import { createBot } from '../src/bot.js';
+
+const CHAT = -1001;
+const OTHER = -2002;
+const CEMAL = { id: 11, first_name: 'Cemal' };
+const ORTAK = { id: 22, first_name: 'Ortak' };
+
+let db, sent, edits, answers, aiQueue, aiCalls, bot, msgId;
+
+function fakeTg() {
+  return {
+    async send(chatId, text, opts = {}) { sent.push({ chatId, text, ...opts }); return { message_id: 900 + sent.length }; },
+    async edit(chatId, messageId, text) { edits.push({ chatId, messageId, text }); },
+    async answerCallback(id, text) { answers.push({ id, text }); },
+  };
+}
+function fakeAi() {
+  return {
+    model: 'test-model',
+    async parse(text, firms) {
+      aiCalls.push({ text, firms });
+      const next = aiQueue.shift();
+      if (next instanceof Error) throw next;
+      if (!next) throw new Error('beklenmeyen yapay zekâ çağrısı: ' + text);
+      return { result: next, usage: { input: 10, output: 5, reasoning: 0, cost: 0.0001 } };
+    },
+  };
+}
+const kayit = (...islemler) => ({ tip: 'kayit', islemler, sorgu: { firmalar: [], tur: 'bakiye' }, soru: '' });
+const op = (tur, firma, tutar, aciklama = '') => ({ tur, firma, tutar, aciklama });
+const sorgu = (firmalar, tur = 'bakiye') => ({ tip: 'sorgu', islemler: [], sorgu: { firmalar, tur }, soru: '' });
+
+function msg(text, from = CEMAL, chat = CHAT) {
+  return { message: { message_id: ++msgId, chat: { id: chat, type: 'supergroup' }, from, text } };
+}
+const last = () => sent[sent.length - 1].text;
+
+beforeEach(() => {
+  db = openDb(':memory:');
+  sent = []; edits = []; answers = []; aiQueue = []; aiCalls = []; msgId = 0;
+  bot = createBot({ db, tg: fakeTg(), ai: fakeAi(), cfg: { allowedChatIds: [CHAT], botUsername: 'BorcBot' } });
+});
+
+test('ödeme ve alım kaydı, bakiye doğru', async () => {
+  aiQueue.push(kayit(op('alim', 'Algida', 5000)));
+  await bot.handleUpdate(msg("Algida'dan 5000'lik mal aldık"));
+  assert.match(last(), /#1 Algida 🆕 — borç eklendi \+5\.000 TL → toplam borç 5\.000 TL/);
+
+  aiQueue.push(kayit(op('odeme', 'Algida', 3000, 'havale')));
+  await bot.handleUpdate(msg('algidaya 3 bin ödedik havale', ORTAK));
+  assert.match(last(), /Kaydettim \(Ortak\)/);
+  assert.match(last(), /#2 Algida — ödeme 3\.000 TL \(havale\) → kalan borç 2\.000 TL/);
+  assert.deepEqual(aiCalls[1].firms, ['Algida']);
+});
+
+test('bir mesajda iki işlem; ekli firma adı aynı firmaya bağlanır', async () => {
+  aiQueue.push(kayit(op('alim', 'Pınar', 2000)));
+  await bot.handleUpdate(msg('pınardan 2000 mal'));
+  aiQueue.push(kayit(op('odeme', "pınar'a", 500), op('alim', 'Eti', 1250.5)));
+  await bot.handleUpdate(msg("pınar'a 500 ödedik, etiden 1.250,50 mal"));
+  assert.match(last(), /#2 Pınar — ödeme 500 TL → kalan borç 1\.500 TL/);
+  assert.match(last(), /#3 Eti 🆕 — borç eklendi \+1\.250,50 TL/);
+  assert.equal(db.firms().length, 2);
+});
+
+test('toplam borç (bakiye) eşitler, 0 kabul edilir', async () => {
+  aiQueue.push(kayit(op('alim', 'Algida', 5000)));
+  await bot.handleUpdate(msg('algida 5000 mal'));
+  aiQueue.push(kayit(op('bakiye', 'Algida', 12000)));
+  await bot.handleUpdate(msg('algidaya toplam borcumuz 12000'));
+  assert.match(last(), /toplam borç 12\.000 TL olarak güncellendi \(önceki: 5\.000 TL\)/);
+  aiQueue.push(kayit(op('bakiye', 'Algida', 0)));
+  await bot.handleUpdate(msg('algidaya borcumuz kalmadı'));
+  assert.match(last(), /toplam borç 0 TL olarak güncellendi/);
+});
+
+test('belirsiz borç: yeni firmada sormadan ekler', async () => {
+  aiQueue.push(kayit(op('borc_belirsiz', 'Ülker', 4000)));
+  await bot.handleUpdate(msg("ülker'e 4000 borç var"));
+  assert.match(last(), /#1 Ülker 🆕 — borç eklendi \+4\.000 TL/);
+  assert.equal(sent.at(-1).buttons, undefined);
+});
+
+test('belirsiz borç: kayıtlı firmada düğmeyle sorar; Ekle ve Toplam çalışır; ikinci basış etkisiz', async () => {
+  aiQueue.push(kayit(op('alim', 'Algida', 9000)));
+  await bot.handleUpdate(msg('algida 9000 mal'));
+  aiQueue.push(kayit(op('borc_belirsiz', 'Algida', 5000)));
+  await bot.handleUpdate(msg("algida'ya 5000 borç var"));
+  const ask = sent.at(-1);
+  assert.match(ask.text, /yeni borç mu eklendi, yoksa toplam borcumuz artık bu mu\?\nŞu anki borç: 9\.000 TL/);
+  assert.equal(ask.buttons[0][0].text, '➕ Ekle (14.000 TL olur)');
+  const [, , cbAdd] = ask.buttons[0][0].callback_data.split(':');
+  assert.equal(cbAdd, 'e');
+
+  const cb = (data, from = ORTAK) => ({ callback_query: { id: 'q' + data, from, data, message: { message_id: 77, chat: { id: CHAT } } } });
+  await bot.handleUpdate(cb(ask.buttons[0][1].callback_data)); // Toplam
+  assert.match(edits.at(-1).text, /Kaydettim \(Ortak seçti\)/);
+  assert.match(edits.at(-1).text, /toplam borç 5\.000 TL olarak güncellendi \(önceki: 9\.000 TL\)/);
+  assert.equal(db.balanceOf(db.firms()[0].id), 500000);
+
+  await bot.handleUpdate(cb(ask.buttons[0][0].callback_data)); // ikinci basış
+  assert.equal(answers.at(-1).text, 'Bu soru zaten cevaplandı.');
+  assert.equal(db.balanceOf(db.firms()[0].id), 500000);
+
+  aiQueue.push(kayit(op('borc_belirsiz', 'Algida', 1000)));
+  await bot.handleUpdate(msg('algidaya 1000 borç var'));
+  await bot.handleUpdate(cb(sent.at(-1).buttons[0][0].callback_data)); // Ekle
+  assert.equal(db.balanceOf(db.firms()[0].id), 600000);
+
+  aiQueue.push(kayit(op('borc_belirsiz', 'Algida', 7)));
+  await bot.handleUpdate(msg('algidaya 7 borç var'));
+  await bot.handleUpdate(cb(sent.at(-1).buttons[1][0].callback_data)); // Vazgeç
+  assert.match(edits.at(-1).text, /Vazgeçildi/);
+  assert.equal(db.balanceOf(db.firms()[0].id), 600000);
+});
+
+test('sorgu: tek firma, hepsi, hareketler, olmayan firma', async () => {
+  aiQueue.push(kayit(op('alim', 'Algida', 9000), op('alim', 'Pınar', 2500), op('alim', 'Eti', 100)));
+  await bot.handleUpdate(msg('ilk kayıtlar 9000 2500 100'));
+  aiQueue.push(kayit(op('odeme', 'Eti', 300)));
+  await bot.handleUpdate(msg('etiye 300 ödedik'));
+
+  aiQueue.push(sorgu(['Algida']));
+  await bot.handleUpdate(msg('algidaya ne kadar borcumuz var'));
+  assert.equal(last(), 'Algida: borç 9.000 TL');
+
+  aiQueue.push(sorgu([]));
+  await bot.handleUpdate(msg('toplam borç ne kadar'));
+  assert.match(last(), /• Algida: 9\.000 TL\n• Pınar: 2\.500 TL/);
+  assert.match(last(), /Toplam borç: 11\.500 TL/);
+  assert.match(last(), /Fazla ödenen \(alacaklıyız\): Eti 200 TL/);
+
+  aiQueue.push(sorgu(['Eti'], 'hareketler'));
+  await bot.handleUpdate(msg('eti hareketleri'));
+  assert.match(last(), /📜 Eti — son 2 hareket/);
+  assert.match(last(), /ödeme −300 TL/);
+
+  aiQueue.push(sorgu(['Torku']));
+  await bot.handleUpdate(msg('torkuya ne kadar borç var'));
+  assert.match(last(), /"Torku" adında kayıtlı firma yok/);
+});
+
+test('ilgisiz sohbet yapay zekâya gitmez; ilgisiz cevapta sessiz kalır', async () => {
+  await bot.handleUpdate(msg('günaydın, dükkanı açtım'));
+  assert.equal(aiCalls.length, 0);
+  assert.equal(sent.length, 0);
+  aiQueue.push({ tip: 'ilgisiz', islemler: [], sorgu: { firmalar: [], tur: 'bakiye' }, soru: '' });
+  await bot.handleUpdate(msg('maç 2-1 bitti'));
+  assert.equal(aiCalls.length, 1);
+  assert.equal(sent.length, 0);
+});
+
+test('kayıtlı firma adı geçen mesaj rakamsız da olsa yapay zekâya gider', async () => {
+  aiQueue.push(kayit(op('alim', 'Algida', 10)));
+  await bot.handleUpdate(msg('algida 10'));
+  aiQueue.push({ tip: 'belirsiz', islemler: [], sorgu: { firmalar: [], tur: 'bakiye' }, soru: 'Algida için tutar nedir?' });
+  await bot.handleUpdate(msg('algidacı geldi'));
+  assert.equal(last(), '🤔 Algida için tutar nedir?');
+});
+
+test('geçersiz tutar kaydedilmez', async () => {
+  aiQueue.push(kayit(op('odeme', 'Algida', 0), op('alim', 'Pınar', -5), op('alim', 'Eti', 1e12)));
+  await bot.handleUpdate(msg('saçma tutarlar 0'));
+  assert.equal(db.firms().length, 0);
+  assert.match(last(), /Algida: tutar anlaşılmadı/);
+  assert.doesNotMatch(last(), /Kaydettim/);
+});
+
+test('yapay zekâ hatası: kullanıcıya söylenir, kayıt yok, log var', async () => {
+  aiQueue.push(new Error('OpenAI HTTP 503'));
+  await bot.handleUpdate(msg('algidaya 3000 ödedik'));
+  assert.match(last(), /KAYDEDİLMEDİ/);
+  assert.equal(db.raw.prepare('SELECT COUNT(*) AS n FROM entries').get().n, 0);
+  assert.equal(db.raw.prepare('SELECT ok, error FROM ai_log').get().error, 'OpenAI HTTP 503');
+});
+
+test('/geri yalnız kendi son mesajını siler; /sil numarayla siler', async () => {
+  aiQueue.push(kayit(op('alim', 'Algida', 1000), op('alim', 'Pınar', 200)));
+  await bot.handleUpdate(msg('algida 1000 pınar 200'));
+  aiQueue.push(kayit(op('alim', 'Algida', 50)));
+  await bot.handleUpdate(msg('algida 50', ORTAK));
+
+  await bot.handleUpdate(msg('/geri'));
+  assert.match(last(), /↩️ Geri alındı:\n• #1 Algida alım 1\.000 TL\n• #2 Pınar alım 200 TL/);
+  assert.match(last(), /Algida: borç 50 TL/);
+
+  await bot.handleUpdate(msg('/sil 3'));
+  assert.match(last(), /🗑 Silindi: #3 Algida alım 50 TL\nAlgida: borç yok ✅/);
+  await bot.handleUpdate(msg('/sil 3'));
+  assert.match(last(), /zaten silinmiş/);
+  await bot.handleUpdate(msg('/sil 99'));
+  assert.match(last(), /bulunamadı/);
+  // silinen kayıt veritabanında iz olarak duruyor
+  assert.equal(db.raw.prepare('SELECT COUNT(*) AS n FROM entries WHERE deleted_at IS NOT NULL').get().n, 3);
+  assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM audit WHERE action = 'kayit_silindi'").get().n, 3);
+});
+
+test('/birlestir ve /adlandir', async () => {
+  aiQueue.push(kayit(op('alim', 'Algida', 1000), op('alim', 'Algda', 500)));
+  await bot.handleUpdate(msg('algida 1000 algda 500'));
+  assert.equal(db.firms().length, 2); // yazım hatası ayrı firma oldu
+  await bot.handleUpdate(msg('/adlandir Algda > algida'));
+  assert.match(last(), /zaten kayıtlı.*\/birlestir Algda > Algida/s);
+  await bot.handleUpdate(msg('/birlestir Algda > Algida'));
+  assert.match(last(), /taşındı\.\nAlgida: borç 1\.500 TL/);
+  assert.equal(db.firms().length, 1);
+  await bot.handleUpdate(msg('/adlandir Algida > Algida Unilever'));
+  assert.match(last(), /"Algida" artık "Algida Unilever"/);
+  // ekli yazım ("Algidaa") yeni firma açmaz
+  aiQueue.push(kayit(op('alim', 'Algida Unilevera', 1)));
+  await bot.handleUpdate(msg('algida unilevera 1'));
+  assert.equal(db.firms().length, 1);
+});
+
+test('/ozet ve /firma komutları yapay zekâsız çalışır', async () => {
+  aiQueue.push(kayit(op('alim', 'Algida', 1000)));
+  await bot.handleUpdate(msg('algida 1000'));
+  await bot.handleUpdate(msg('/ozet@BorcBot'));
+  assert.match(last(), /Toplam borç: 1\.000 TL/);
+  await bot.handleUpdate(msg('/firma algidaya'));
+  assert.match(last(), /📜 Algida/);
+  await bot.handleUpdate(msg('/ozet@BaskaBot'));
+  assert.equal(aiCalls.length, 1);
+});
+
+test('yetkisiz grup: yalnız /kimlik cevaplanır, kayıt yapılmaz', async () => {
+  await bot.handleUpdate(msg('algidaya 3000 ödedik', CEMAL, OTHER));
+  assert.equal(aiCalls.length, 0);
+  assert.equal(sent.length, 0);
+  await bot.handleUpdate(msg('/kimlik', CEMAL, OTHER));
+  assert.equal(last(), 'Bu sohbetin numarası: -2002');
+  const cb = { callback_query: { id: 'x', from: CEMAL, data: 'p:1:e', message: { message_id: 1, chat: { id: OTHER } } } };
+  await bot.handleUpdate(cb);
+  assert.equal(db.raw.prepare('SELECT COUNT(*) AS n FROM entries').get().n, 0);
+});
+
+test('aynı mesaj iki kez gelirse bir kez işlenir', async () => {
+  aiQueue.push(kayit(op('alim', 'Algida', 1000)));
+  const m = msg('algida 1000');
+  await bot.handleUpdate(m);
+  await bot.handleUpdate(m);
+  assert.equal(aiCalls.length, 1);
+  assert.equal(db.balanceOf(db.firms()[0].id), 100000);
+});
+
+test('kayıtlı mesaj düzenlenince uyarır', async () => {
+  aiQueue.push(kayit(op('alim', 'Algida', 1000)));
+  const m = msg('algida 1000');
+  await bot.handleUpdate(m);
+  await bot.handleUpdate({ edited_message: { ...m.message, text: 'algida 2000' } });
+  assert.match(last(), /düzenlendi ama kayıtlar \(#1\) eski hâliyle duruyor/);
+});
+
+test('bot başka bir gruba eklenince numarasını söyler', async () => {
+  await bot.handleUpdate({ my_chat_member: { chat: { id: OTHER, title: 'X' }, new_chat_member: { status: 'member' } } });
+  assert.match(last(), /-2002/);
+});

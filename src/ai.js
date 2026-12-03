@@ -1,0 +1,157 @@
+// Grup mesajını OpenAI ile anlamlandırır (Responses API, şemaya bağlı JSON çıktısı).
+
+export const SYSTEM_PROMPT = `Sen Yeşil Bahçe Manav'ın borç defteri asistanısın. Dükkan sahipleri bir Telegram grubunda tedarikçi firmalara olan borçlarını ve yaptıkları ödemeleri yazar. Sana gelen TEK bir mesajı inceleyip yalnızca şemaya uygun JSON döndürürsün.
+
+"tip" alanı:
+- "kayit": mesaj bir veya daha fazla borç/ödeme bilgisi veriyor.
+- "sorgu": mesaj borç durumunu soruyor ("algidaya ne kadar borcumuz var", "toplam borç ne", "kime ne kadar borcumuz var", "pınar hareketleri", "algidaya son ne ödedik").
+- "belirsiz": mesaj borç/ödeme ile ilgili ama firma ya da tutar net değil. "soru" alanına kısa, samimi bir Türkçe soru yaz.
+- "ilgisiz": borç/ödeme ile ilgisi olmayan sohbet, selamlaşma, başka konu.
+
+"islemler" (yalnız tip "kayit" iken dolu, diğer tiplerde boş dizi) her öğe için "tur":
+- "odeme": firmaya para ödendi / verildi / havale-EFT yapıldı / çek-senet verildi. Borcu AZALTIR.
+- "alim": firmadan mal alındı, fatura geldi, firmaya yeni borç yazıldı/eklendi/çıktı. Borcu ARTIRIR. Örnek: "algidadan 5000lik mal aldık", "pınar faturası 3.200", "eti'ye 2500 borç yazıldı".
+- "bakiye": mesaj firmaya olan GÜNCEL TOPLAM borcu söylüyor ("toplam", "kalan", "güncel", "şu an", "hesap kesildi", "bakiye" gibi ifadelerle). Borcu bu rakama EŞİTLER. "algidaya borcumuz kalmadı/bitti/sıfırlandı" → bakiye, tutar 0.
+- "borc_belirsiz": "X'e N borç var", "X'e N borcumuz var" gibi, yeni eklenen borç mu yoksa toplam borç mu olduğu anlaşılmayan ifade. Emin değilsen bunu seç; sistem kullanıcıya soracak.
+
+"tutar": Türk lirası cinsinden sayı. "3 bin" = 3000, "2.500" = 2500, "2,5 bin" = 2500, "1.250,50" = 1250.5, "1,5 milyon" = 1500000, "750 lira" = 750. Mesajda tutar yoksa uydurma; tip "belirsiz" olsun.
+"firma": Kullanıcının verdiği kayıtlı firma listesinde aynı firmayı kastediyorsa listedeki adı AYNEN yaz (Türkçe ekleri at: "algidaya" → "Algida", "pınar'dan" → "Pınar"). Listede yoksa eksiz, düzgün yazılmış adını yaz. Firma adı uydurma.
+"aciklama": işlemle ilgili mesajda geçen kısa ek bilgi (ör. "havale", "çek", "dondurma faturası"); yoksa boş metin.
+
+"sorgu" (yalnız tip "sorgu" iken anlamlı; diğer tiplerde firmalar boş dizi, tur "bakiye"):
+- "firmalar": sorulan firmaların kayıtlı listedeki adları. Tüm firmalar / toplam soruluyorsa boş dizi.
+- "tur": borç miktarı soruluyorsa "bakiye", geçmiş hareketler/son ödemeler soruluyorsa "hareketler".
+
+Bir mesajda birden çok işlem olabilir ("algidaya 3 bin ödedik, pınardan 2 bin mal aldık" → 2 işlem). Mesajda geçmeyen hiçbir bilgiyi ekleme.`;
+
+export const SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['tip', 'islemler', 'sorgu', 'soru'],
+  properties: {
+    tip: { type: 'string', enum: ['kayit', 'sorgu', 'belirsiz', 'ilgisiz'] },
+    islemler: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['tur', 'firma', 'tutar', 'aciklama'],
+        properties: {
+          tur: { type: 'string', enum: ['odeme', 'alim', 'bakiye', 'borc_belirsiz'] },
+          firma: { type: 'string' },
+          tutar: { type: 'number' },
+          aciklama: { type: 'string' },
+        },
+      },
+    },
+    sorgu: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['firmalar', 'tur'],
+      properties: {
+        firmalar: { type: 'array', items: { type: 'string' } },
+        tur: { type: 'string', enum: ['bakiye', 'hareketler'] },
+      },
+    },
+    soru: { type: 'string' },
+  },
+};
+
+export function buildUserPrompt(text, firmNames) {
+  return [
+    `Kayıtlı firmalar: ${firmNames.length ? firmNames.join(', ') : '(henüz kayıtlı firma yok)'}`,
+    '',
+    'Mesaj:',
+    text,
+  ].join('\n');
+}
+
+export function createAi({ apiKey, model, reasoning, priceInPer1M, priceOutPer1M, fetchImpl = fetch, sleep = defaultSleep }) {
+  async function call(body) {
+    let lastErr;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const res = await fetchImpl('https://api.openai.com/v1/responses', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(60_000),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (res.ok) return json;
+        lastErr = new Error(`OpenAI HTTP ${res.status}: ${json?.error?.message || 'bilinmeyen hata'}`);
+        if (res.status !== 429 && res.status < 500) throw lastErr; // tekrar denemek işe yaramaz
+      } catch (e) {
+        lastErr = e;
+        if (/OpenAI HTTP 4(?!29)/.test(e.message)) throw e;
+      }
+      if (attempt < 3) await sleep(attempt * 2000);
+    }
+    throw lastErr;
+  }
+
+  return {
+    model,
+    async parse(text, firmNames) {
+      const body = {
+        model,
+        input: [
+          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'user', content: buildUserPrompt(text, firmNames) },
+        ],
+        text: { format: { type: 'json_schema', name: 'borc_mesaji', strict: true, schema: SCHEMA } },
+        max_output_tokens: 4000,
+      };
+      if (reasoning) body.reasoning = { effort: reasoning };
+      const json = await call(body);
+      const out = extractText(json);
+      if (!out) throw new Error(`OpenAI boş cevap (durum: ${json?.status || '?'})`);
+      const result = validate(JSON.parse(out));
+      const u = json.usage || {};
+      const input = Number(u.input_tokens || 0);
+      const output = Number(u.output_tokens || 0);
+      const reasoningTokens = Number(u.output_tokens_details?.reasoning_tokens || 0);
+      const cost = (input * priceInPer1M + output * priceOutPer1M) / 1e6;
+      return { result, usage: { input, output, reasoning: reasoningTokens, cost: Number(cost.toFixed(6)) } };
+    },
+  };
+}
+
+function extractText(json) {
+  if (typeof json?.output_text === 'string') return json.output_text;
+  for (const item of json?.output || []) {
+    if (item.type !== 'message') continue;
+    for (const c of item.content || []) {
+      if (c.type === 'output_text' && c.text) return c.text;
+      if (c.type === 'refusal') throw new Error('OpenAI cevap vermeyi reddetti');
+    }
+  }
+  return null;
+}
+
+// Şema zaten zorlanıyor; yine de koda güvenli veri girsin.
+export function validate(r) {
+  const tips = ['kayit', 'sorgu', 'belirsiz', 'ilgisiz'];
+  if (!r || !tips.includes(r.tip)) throw new Error('Geçersiz yapay zekâ cevabı');
+  const islemler = Array.isArray(r.islemler) ? r.islemler : [];
+  return {
+    tip: r.tip,
+    islemler: islemler
+      .filter((i) => i && typeof i === 'object')
+      .map((i) => ({
+        tur: String(i.tur || ''),
+        firma: String(i.firma || '').trim(),
+        tutar: Number(i.tutar),
+        aciklama: String(i.aciklama || '').trim(),
+      })),
+    sorgu: {
+      firmalar: Array.isArray(r.sorgu?.firmalar) ? r.sorgu.firmalar.map(String).filter(Boolean) : [],
+      tur: r.sorgu?.tur === 'hareketler' ? 'hareketler' : 'bakiye',
+    },
+    soru: String(r.soru || '').trim(),
+  };
+}
+
+function defaultSleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}

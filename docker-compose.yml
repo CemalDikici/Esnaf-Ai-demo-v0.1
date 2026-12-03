@@ -1,0 +1,23 @@
+# Sunucuda: /docker/manav-borc
+# Dışarıya port açmaz (Telegram'a kendisi bağlanır). Sormix ve AME'den tamamen ayrıdır.
+services:
+  bot:
+    build: .
+    image: manav-borc:1
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TELEGRAM_BOT_TOKEN_FILE: /run/secrets/telegram_token
+      OPENAI_API_KEY_FILE: /run/secrets/openai_key
+      DB_PATH: /data/borc.sqlite
+      BACKUP_DIR: /data/yedek
+    volumes:
+      - ./data:/data
+      - ./secrets:/run/secrets:ro
+    mem_limit: 256m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
