@@ -51,7 +51,10 @@ Silinen kayıtlar tamamen yok olmaz, iz olarak saklanır.`;
 
 export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Date() }) {
   let username = cfg.botUsername || '';
-  const allowed = (chatId) => cfg.allowedChatIds.includes(Number(chatId));
+  // Yetkili gruplar: .env'deki liste + grup süper gruba dönüşünce kendiliğinden eklenen yeni numaralar.
+  const migrated = () => JSON.parse(db.kvGet('tasinan_gruplar') || '[]');
+  const allowedChats = () => [...new Set([...cfg.allowedChatIds, ...migrated()])];
+  const allowed = (chatId) => allowedChats().includes(Number(chatId));
   const warnedChats = new Set();
 
   async function reply(msg, text, opts = {}) {
@@ -68,8 +71,14 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
   // ---------------------------------------------------------------- mesaj
   async function handleMessage(msg) {
     const chatId = msg.chat?.id;
-    if (msg.migrate_to_chat_id) {
-      log('grup_numarasi_degisti', { eski: chatId, yeni: msg.migrate_to_chat_id });
+    if (msg.migrate_to_chat_id || msg.migrate_from_chat_id) {
+      const eski = msg.migrate_to_chat_id ? chatId : msg.migrate_from_chat_id;
+      const yeni = msg.migrate_to_chat_id || chatId;
+      if (allowed(eski) && !allowed(yeni)) {
+        db.kvSet('tasinan_gruplar', JSON.stringify([...migrated(), Number(yeni)]));
+        db.audit('grup_numarasi_degisti', null, { eski, yeni });
+      }
+      log('grup_numarasi_degisti', { eski, yeni, yetkili: allowed(yeni) });
       return;
     }
     if (msg.from?.is_bot) return;
@@ -488,6 +497,7 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
   return {
     handleUpdate,
     morningText,
+    allowedChats,
     setUsername(u) { username = u; },
   };
 }

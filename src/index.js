@@ -57,7 +57,7 @@ async function main() {
       } catch (e) {
         log('isleme_hatasi', { updateId: u.update_id, hata: e.message });
         const chatId = u.message?.chat?.id;
-        if (chatId && cfg.allowedChatIds.includes(chatId)) {
+        if (chatId && bot.allowedChats().includes(chatId)) {
           await tg.send(chatId, '⚠️ Bu mesajı işlerken bir hata oldu; kaydedildiğinden emin değilseniz /ozet ile kontrol edin.',
             { replyTo: u.message.message_id }).catch(() => {});
         }
@@ -81,7 +81,8 @@ function istanbulNow() {
 // Her gün MORNING_HOUR'da (İstanbul) yetkili gruplara sabah mesajı; bot o saatte kapalıysa 2 saat içinde telafi eder.
 let morningBusy = false;
 async function morning(db, tg, bot, cfg) {
-  if (cfg.morningHour == null || morningBusy || !cfg.allowedChatIds.length) return;
+  const chats = bot.allowedChats();
+  if (cfg.morningHour == null || morningBusy || !chats.length) return;
   const t = istanbulNow();
   const hour = Number(t.hour);
   if (hour < cfg.morningHour || hour >= cfg.morningHour + 2) return; // 2 saatten geç kalınırsa o gün atlanır
@@ -90,7 +91,7 @@ async function morning(db, tg, bot, cfg) {
   morningBusy = true;
   try {
     const text = bot.morningText(new Date());
-    for (const chatId of cfg.allowedChatIds) {
+    for (const chatId of chats) {
       const key = `sabah_mesaji_${chatId}`;
       if (db.kvGet(key) === day) continue;
       await tg.send(chatId, text);

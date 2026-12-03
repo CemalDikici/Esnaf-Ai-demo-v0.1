@@ -325,3 +325,16 @@ test('birleştirmede geliş günleri de taşınır', async () => {
   await bot.handleUpdate(msg('/gunler'));
   assert.equal(last(), '📅 Toptancıların geliş günleri:\n• Salı: Algida\n• Cuma: Algida');
 });
+
+test('grup süper gruba dönüşünce yeni numara kendiliğinden yetkili olur', async () => {
+  const NEW = -1009999;
+  await bot.handleUpdate({ message: { message_id: 500, chat: { id: CHAT, type: 'group' }, migrate_to_chat_id: NEW } });
+  await bot.handleUpdate({ message: { message_id: 1, chat: { id: NEW, type: 'supergroup' }, migrate_from_chat_id: CHAT } });
+  assert.deepEqual(bot.allowedChats(), [CHAT, NEW]);
+  aiQueue.push(kayit(op('alim', 'Algida', 1000)));
+  await bot.handleUpdate(msg('algida 1000', CEMAL, NEW));
+  assert.match(last(), /Kaydettim/);
+  // yetkisiz bir grubun taşınması yetki vermez
+  await bot.handleUpdate({ message: { message_id: 2, chat: { id: OTHER, type: 'group' }, migrate_to_chat_id: -1008888 } });
+  assert.deepEqual(bot.allowedChats(), [CHAT, NEW]);
+});
