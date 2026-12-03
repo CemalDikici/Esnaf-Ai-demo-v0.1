@@ -106,6 +106,14 @@ export function openDb(file, { now = () => new Date() } = {}) {
     db.exec('PRAGMA user_version = 2');
     db.exec('COMMIT');
   }
+  if (ver < 3) {
+    db.exec('BEGIN');
+    // teslim_gun: sipariş gününden kaç gün sonra mal gelir (0 aynı gün); odeme_zamani: 'siparis' | 'teslim'. NULL = bilinmiyor.
+    db.exec('ALTER TABLE firms ADD COLUMN teslim_gun INTEGER CHECK (teslim_gun BETWEEN 0 AND 6)');
+    db.exec("ALTER TABLE firms ADD COLUMN odeme_zamani TEXT CHECK (odeme_zamani IN ('siparis', 'teslim'))");
+    db.exec('PRAGMA user_version = 3');
+    db.exec('COMMIT');
+  }
   return wrap(db, now);
 }
 
@@ -149,6 +157,9 @@ function wrap(db, now) {
     },
     // from firmasının tüm hareketlerini to'ya taşır, from'u siler.
     mergeFirms(fromId, toId) {
+      // hedefte düzen bilgisi yoksa kaynaktakini al
+      q(`UPDATE firms SET teslim_gun = COALESCE(teslim_gun, (SELECT teslim_gun FROM firms WHERE id = ?)),
+                          odeme_zamani = COALESCE(odeme_zamani, (SELECT odeme_zamani FROM firms WHERE id = ?)) WHERE id = ?`).run(fromId, fromId, toId);
       q('INSERT OR IGNORE INTO firm_days (firm_id, weekday) SELECT ?, weekday FROM firm_days WHERE firm_id = ?').run(toId, fromId);
       q('DELETE FROM firm_days WHERE firm_id = ?').run(fromId);
       q('UPDATE entries SET firm_id = ? WHERE firm_id = ?').run(toId, fromId);
@@ -218,19 +229,24 @@ function wrap(db, now) {
       const ins = q('INSERT OR IGNORE INTO firm_days (firm_id, weekday) VALUES (?, ?)');
       for (const d of days) ins.run(firmId, d);
     },
-    firmsOnWeekday(weekday) {
-      return q(`SELECT f.id, f.uid, f.name, f.norm FROM firm_days d JOIN firms f ON f.id = d.firm_id
-                WHERE d.weekday = ? ORDER BY f.name COLLATE NOCASE`).all(weekday);
-    },
     schedule() {
-      const rows = q(`SELECT f.id, f.name, d.weekday FROM firm_days d JOIN firms f ON f.id = d.firm_id
+      const rows = q(`SELECT f.id, f.name, f.teslim_gun, f.odeme_zamani, d.weekday FROM firm_days d JOIN firms f ON f.id = d.firm_id
                       ORDER BY f.name COLLATE NOCASE, d.weekday`).all();
       const by = new Map();
       for (const r of rows) {
-        if (!by.has(r.id)) by.set(r.id, { id: r.id, name: r.name, days: [] });
+        if (!by.has(r.id)) by.set(r.id, { id: r.id, name: r.name, teslim: r.teslim_gun, odeme: r.odeme_zamani, days: [] });
         by.get(r.id).days.push(r.weekday);
       }
       return [...by.values()];
+    },
+    flowOf(firmId) {
+      const r = q('SELECT teslim_gun, odeme_zamani FROM firms WHERE id = ?').get(firmId);
+      return { teslim: r?.teslim_gun ?? null, odeme: r?.odeme_zamani ?? null };
+    },
+    // null verilen alan değişmez
+    setFlow(firmId, { teslim = null, odeme = null }) {
+      if (teslim !== null) q('UPDATE firms SET teslim_gun = ? WHERE id = ?').run(teslim, firmId);
+      if (odeme !== null) q('UPDATE firms SET odeme_zamani = ? WHERE id = ?').run(odeme, firmId);
     },
 
     // --- bekleyen sorular

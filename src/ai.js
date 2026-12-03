@@ -6,7 +6,7 @@ export const SYSTEM_PROMPT = `Sen Yeşil Bahçe Manav'ın borç defteri asistan�
 - "kayit": mesaj bir veya daha fazla borç/ödeme bilgisi veriyor.
 - "sorgu": mesaj borç durumunu soruyor ("algidaya ne kadar borcumuz var", "toplam borç ne", "kime ne kadar borcumuz var", "pınar hareketleri", "algidaya son ne ödedik").
 - "belirsiz": mesaj borç/ödeme ile ilgili ama firma ya da tutar eksik/anlaşılmıyor. "soru" alanına kısa, samimi bir Türkçe soru yaz. Firma ve tutar belli olup yalnız "yeni borç mu toplam mı" belirsizse bu tipi değil, "kayit" + "borc_belirsiz" kullan.
-- "takvim": mesaj bir toptancının dükkana hangi günler geldiğini söylüyor ("Algida her salı ve cuma gelir", "pınar perşembeleri uğrar", "eti cumartesi de gelir", "coca cola artık gelmiyor").
+- "takvim": mesaj bir toptancının dükkana hangi günler geldiğini ve/veya sipariş-teslim-ödeme düzenini söylüyor ("Algida her salı ve cuma gelir", "pınar perşembeleri uğrar", "eti cumartesi de gelir", "coca cola artık gelmiyor", "ülker siparişi yazıp iki gün sonra getiriyor, parayı malı bırakınca alıyor").
 - "ilgisiz": borç/ödeme ya da toptancı günleriyle ilgisi olmayan sohbet, selamlaşma, başka konu. Tek seferlik haberler ("Algida bugün gelmedi", "pınar yarın gelecek") de ilgisizdir.
 
 "islemler" (yalnız tip "kayit" iken dolu, diğer tiplerde boş dizi) her öğe için "tur":
@@ -25,8 +25,10 @@ export const SYSTEM_PROMPT = `Sen Yeşil Bahçe Manav'ın borç defteri asistan�
 
 "takvim" (yalnız tip "takvim" iken dolu, diğer tiplerde boş dizi) her öğe:
 - "firma": islemlerdeki firma kuralıyla aynı.
-- "gunler": geliş günleri (pazartesi, sali, carsamba, persembe, cuma, cumartesi, pazar). "her gün" → yedi gün; "hafta içi" → pazartesi-cuma.
-- "islem": "ayarla" (firmanın günleri tam olarak bunlar olur; "her salı ve cuma gelir"), "ekle" (mevcut günlere eklenir; "cumartesi de gelir"), "kaldir" (artık gelmiyor / takvimden çıkar; gunler boş dizi).
+- "gunler": toptancının siparişe (ilk kez) geldiği günler (pazartesi, sali, carsamba, persembe, cuma, cumartesi, pazar). "her gün" → yedi gün; "hafta içi" → pazartesi-cuma. Malı getirdiği gün buraya YAZILMAZ; o "teslim" alanıyla hesaplanır. Örnek: "salı siparişi yazar perşembe getirir" → gunler [sali], teslim 2.
+- "islem": "ayarla" (firmanın günleri tam olarak bunlar olur; "her salı ve cuma gelir"), "ekle" (mevcut günlere eklenir; "cumartesi de gelir"), "kaldir" (artık gelmiyor / takvimden çıkar; gunler boş dizi), "yalniz_akis" (mesaj gün söylemiyor, yalnız teslim/ödeme düzenini söylüyor; gunler boş dizi).
+- "teslim": malı sipariş gününden kaç gün sonra getirdiği: aynı gün / hemen → 0, ertesi gün → 1, iki gün sonra → 2. Mesajda yoksa null.
+- "odeme": ödemeyi ne zaman aldığı: sipariş yazılırken / peşin → "siparis"; malı bırakırken / teslimde → "teslim". Hepsi aynı gün oluyorsa ve mal o gün geliyorsa "teslim". Mesajda yoksa null.
 
 Bir mesajda birden çok işlem olabilir ("algidaya 3 bin ödedik, pınardan 2 bin mal aldık" → 2 işlem). Mesajda geçmeyen hiçbir bilgiyi ekleme.`;
 
@@ -66,11 +68,13 @@ export const SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['firma', 'gunler', 'islem'],
+        required: ['firma', 'gunler', 'islem', 'teslim', 'odeme'],
         properties: {
           firma: { type: 'string' },
           gunler: { type: 'array', items: { type: 'string', enum: GUNLER } },
-          islem: { type: 'string', enum: ['ayarla', 'ekle', 'kaldir'] },
+          islem: { type: 'string', enum: ['ayarla', 'ekle', 'kaldir', 'yalniz_akis'] },
+          teslim: { type: ['integer', 'null'] },
+          odeme: { type: ['string', 'null'], enum: ['siparis', 'teslim', null] },
         },
       },
     },
@@ -177,11 +181,13 @@ export function validate(r) {
       tur: r.sorgu?.tur === 'hareketler' ? 'hareketler' : 'bakiye',
     },
     takvim: (Array.isArray(r.takvim) ? r.takvim : [])
-      .filter((t) => t && typeof t === 'object' && ['ayarla', 'ekle', 'kaldir'].includes(t.islem))
+      .filter((t) => t && typeof t === 'object' && ['ayarla', 'ekle', 'kaldir', 'yalniz_akis'].includes(t.islem))
       .map((t) => ({
         firma: String(t.firma || '').trim(),
         gunler: [...new Set((Array.isArray(t.gunler) ? t.gunler : []).map((g) => GUNLER.indexOf(g) + 1).filter((n) => n > 0))].sort(),
         islem: t.islem,
+        teslim: Number.isInteger(t.teslim) && t.teslim >= 0 && t.teslim <= 6 ? t.teslim : null,
+        odeme: ['siparis', 'teslim'].includes(t.odeme) ? t.odeme : null,
       })),
     soru: String(r.soru || '').trim(),
   };

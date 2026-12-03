@@ -4,10 +4,19 @@ import { matchFirm, displayName, norm } from './text.js';
 import { toKurus, formatTL, MAX_TL } from './money.js';
 
 // Yapay zekâya yalnız borç/ödeme ile ilgili olabilecek mesajlar gider (gereksiz maliyet olmasın).
-const RELEVANT = /\d|bor[çc]|[öo]de|kaç|kac|ne kadar|toplam|kalan|hesap|\bbin\b|milyon|fatura|havale|eft|\bçek\b|senet|bakiye|hareket|mal ald|alacak|pazartesi|sal[ıi]|[çc]ar[şs]amba|per[şs]embe|cuma|pazar|her g[üu]n|hafta i[çc]i|gelir\b|gelmiyor|u[ğg]rar/i;
+const RELEVANT = /\d|bor[çc]|[öo]de|kaç|kac|ne kadar|toplam|kalan|hesap|\bbin\b|milyon|fatura|havale|eft|\bçek\b|senet|bakiye|hareket|mal ald|alacak|pazartesi|sal[ıi]|[çc]ar[şs]amba|per[şs]embe|cuma|pazar|her g[üu]n|hafta i[çc]i|gelir\b|gelmiyor|u[ğg]rar|sipari[şs]|teslim|getir|pe[şs]in/i;
 
 export const GUN_ADLARI = ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar'];
 const GUN_NORM = ['pazartesi', 'sali', 'carsamba', 'persembe', 'cuma', 'cumartesi', 'pazar'];
+export function flowText(f) {
+  const parts = [];
+  if (f.teslim === 0) parts.push('mal aynı gün');
+  else if (f.teslim === 1) parts.push('mal ertesi gün');
+  else if (f.teslim > 1) parts.push(`mal ${f.teslim} gün sonra`);
+  if (f.odeme === 'siparis') parts.push('ödeme siparişte');
+  else if (f.odeme === 'teslim') parts.push('ödeme teslimde');
+  return parts.join(', ');
+}
 const daysText = (days) => days.length ? days.map((d) => GUN_ADLARI[d - 1]).join(', ') : 'gün yok';
 
 // İstanbul saatine göre haftanın günü: 1 = Pazartesi ... 7 = Pazar
@@ -31,8 +40,9 @@ Gruba normal yazmanız yeterli, örnekler:
 • "Algida'ya ne kadar borcumuz var?" / "Toplam borç ne kadar?"
 • "Algida hareketleri"
 • "Algida her salı ve cuma gelir" / "Eti cumartesi de gelir" / "Coca-Cola artık gelmiyor"
+• "Pınar siparişi yazıp ertesi gün getirir, parayı teslimde alır" / "Eti siparişte peşin alır, malı ertesi gün getirir"
 
-Her sabah 08.00'de bugün gelecek toptancıları ve güncel borçları gruba yazarım.
+Her sabah 08.00'de bugün kimin sipariş alacağını, mal getireceğini, ödeme alacağını ve güncel borçları gruba yazarım.
 
 Komutlar:
 /ozet — bütün firmalar ve toplam borç
@@ -41,7 +51,7 @@ Komutlar:
 /sil 12 — 12 numaralı kaydı siler
 /adlandir Eski ad > Yeni ad — firma adını düzeltir
 /birlestir Yanlış ad > Doğru ad — aynı firmanın iki kaydını birleştirir
-/gunler — toptancıların geliş günleri
+/gunler — toptancıların sipariş günleri ve düzenleri
 /gun Algida salı cuma — geliş günlerini ayarlar (/gun Algida yok → siler)
 /sabah — sabah mesajını şimdi gösterir
 /maliyet — bu ayki yapay zekâ maliyeti
@@ -214,14 +224,20 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
     }
   }
 
-  // ---------------------------------------------------------------- geliş günleri
+  // ---------------------------------------------------------------- geliş günleri ve sipariş/teslim/ödeme düzeni
   function applySchedule(msg, items) {
     const user = userName(msg.from);
     const lines = [];
     db.tx(() => {
       for (const t of items) {
         if (!t.firma) continue;
-        if (t.islem !== 'kaldir' && !t.gunler.length) {
+        const teslim = t.teslim ?? null;
+        const odeme = t.odeme ?? null;
+        if (t.islem === 'yalniz_akis' && teslim === null && odeme === null) {
+          lines.push(`⚠️ ${t.firma}: sipariş/teslim/ödeme düzeni anlaşılmadı.`);
+          continue;
+        }
+        if ((t.islem === 'ayarla' || t.islem === 'ekle') && !t.gunler.length) {
           lines.push(`⚠️ ${t.firma}: hangi günler geldiği anlaşılmadı.`);
           continue;
         }
@@ -234,10 +250,20 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
           db.audit('firma_olusturuldu', user, { firma: firm.name, uid: firm.uid });
         }
         const eski = db.daysOf(firm.id);
-        const yeni = t.islem === 'kaldir' ? [] : t.islem === 'ekle' ? [...new Set([...eski, ...t.gunler])].sort() : t.gunler;
-        db.setDays(firm.id, yeni);
-        db.audit('gunler_degisti', user, { firmaUid: firm.uid, eski, yeni });
-        lines.push(yeni.length ? `📅 ${firm.name}${isNew ? ' 🆕' : ''}: ${daysText(yeni)}` : `📅 ${firm.name}: artık sabah listesinde yok`);
+        if (t.islem !== 'yalniz_akis') {
+          const yeni = t.islem === 'kaldir' ? [] : t.islem === 'ekle' ? [...new Set([...eski, ...t.gunler])].sort() : t.gunler;
+          db.setDays(firm.id, yeni);
+          db.audit('gunler_degisti', user, { firmaUid: firm.uid, eski, yeni });
+        }
+        if (teslim !== null || odeme !== null) {
+          const once = db.flowOf(firm.id);
+          db.setFlow(firm.id, { teslim, odeme });
+          db.audit('duzen_degisti', user, { firmaUid: firm.uid, once, sonra: db.flowOf(firm.id) });
+        }
+        const days = db.daysOf(firm.id);
+        const flow = flowText(db.flowOf(firm.id));
+        if (t.islem === 'kaldir') lines.push(`📅 ${firm.name}: artık sabah listesinde yok`);
+        else lines.push(`📅 ${firm.name}${isNew ? ' 🆕' : ''}: ${days.length ? daysText(days) : 'geliş günü girilmedi'}${flow ? ' · ' + flow : ''}`);
       }
     });
     return lines.length ? lines.join('\n') : '🤔 Hangi toptancının hangi gün geldiğini anlayamadım. Örnek: "Algida her salı ve cuma gelir"';
@@ -246,27 +272,55 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
   function scheduleText() {
     const sch = db.schedule();
     if (!sch.length) return 'Henüz toptancı günü girilmedi. Örnek: "Algida her salı ve cuma gelir" yazın.';
-    const lines = ['📅 Toptancıların geliş günleri:'];
+    const lines = ['📅 Toptancıların sipariş günleri:'];
     for (let d = 1; d <= 7; d++) {
       const names = sch.filter((f) => f.days.includes(d)).map((f) => f.name);
       if (names.length) lines.push(`• ${GUN_ADLARI[d - 1]}: ${names.join(', ')}`);
     }
+    lines.push('', '🔁 Düzenleri:');
+    for (const f of sch) lines.push(`• ${f.name}: ${flowText(f) || 'düzen girilmedi (sipariş/teslim/ödeme)'}`);
     return lines.join('\n');
+  }
+
+  // Bugün her firma için ne olacağını hesaplar.
+  function todayPlan(wd) {
+    const plan = [];
+    for (const f of db.schedule()) {
+      const orderToday = f.days.includes(wd);
+      const off = f.teslim;
+      const deliveryToday = off !== null && off > 0 && f.days.some((d) => ((d - 1 + off) % 7) + 1 === wd);
+      if (!orderToday && !deliveryToday) continue;
+      const pay = (f.odeme === 'siparis' && orderToday) || (f.odeme === 'teslim' && ((off === 0 && orderToday) || deliveryToday));
+      const parts = [];
+      if (orderToday && off === 0) parts.push('sipariş + mal');
+      else if (orderToday) parts.push('sipariş alacak');
+      if (deliveryToday) parts.push('malı getirecek');
+      if (pay) parts.push('ödeme alacak');
+      const notes = [];
+      if (orderToday && off > 0) notes.push(`mal ${off === 1 ? 'yarın' : off + ' gün sonra'}`);
+      if (!pay && f.odeme === 'teslim' && orderToday && off > 0) notes.push('ödeme teslimde');
+      if (!pay && f.odeme === 'siparis' && deliveryToday) notes.push('ödemesi siparişte yapıldı');
+      plan.push({ ...f, pay, text: parts.join(', ') || 'gelecek', notes, unknown: off === null || f.odeme === null });
+    }
+    return plan;
   }
 
   function morningText(date = now()) {
     const wd = istanbulWeekday(date);
     const title = new Intl.DateTimeFormat('tr-TR', { timeZone: 'Europe/Istanbul', day: 'numeric', month: 'long', weekday: 'long' }).format(date);
-    const lines = [`☀️ Günaydın! ${title}`, '', '🚚 Bugün gelmesi beklenen toptancılar:'];
-    const today = db.firmsOnWeekday(wd);
-    if (today.length) {
-      let sum = 0;
-      for (const f of today) {
-        const b = db.balanceOf(f.id);
-        if (b > 0) sum += b;
-        lines.push(`• ${f.name} — ${balanceWords(b)}`);
+    const lines = [`☀️ Günaydın! ${title}`, '', '🚚 Bugün gelecek toptancılar:'];
+    const plan = todayPlan(wd);
+    if (plan.length) {
+      let cash = 0;
+      for (const p of plan) {
+        const b = db.balanceOf(p.id);
+        const debt = p.pay || p.unknown ? ` — ${balanceWords(b)}` : '';
+        if (p.pay && b > 0) cash += b;
+        lines.push(`• ${p.name}: ${p.text}${p.notes.length ? ` (${p.notes.join(', ')})` : ''}${debt}`);
       }
-      if (today.length > 1) lines.push(`Bugün gelenlere toplam borç: ${formatTL(sum)}`);
+      if (plan.some((p) => p.pay)) lines.push('', `💰 Bugün ödeme alacaklara toplam borç: ${formatTL(cash)}`);
+      const unknown = plan.filter((p) => p.unknown).map((p) => p.name);
+      if (unknown.length) lines.push(`ℹ️ Düzeni eksik: ${unknown.join(', ')}. Örnek: "${unknown[0]} siparişi yazıp ertesi gün getirir, parayı teslimde alır"`);
     } else if (!db.schedule().length) {
       lines.push('Henüz toptancı günü girilmedi. Örnek: "Algida her salı ve cuma gelir" yazın.');
     } else {

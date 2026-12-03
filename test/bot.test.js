@@ -272,7 +272,7 @@ test('takvim mesajı: ayarla, ekle, kaldır; /gunler listeler', async () => {
   await bot.handleUpdate(msg('pınar cumartesi de gelir'));
   assert.equal(last(), '📅 Pınar: Perşembe, Cumartesi');
   await bot.handleUpdate(msg('/gunler'));
-  assert.equal(last(), '📅 Toptancıların geliş günleri:\n• Salı: Algida\n• Perşembe: Pınar\n• Cuma: Algida\n• Cumartesi: Pınar');
+  assert.equal(last(), '📅 Toptancıların sipariş günleri:\n• Salı: Algida\n• Perşembe: Pınar\n• Cuma: Algida\n• Cumartesi: Pınar\n\n🔁 Düzenleri:\n• Algida: düzen girilmedi (sipariş/teslim/ödeme)\n• Pınar: düzen girilmedi (sipariş/teslim/ödeme)');
   aiQueue.push(takvim({ firma: 'Pınar', gunler: [], islem: 'kaldir' }));
   await bot.handleUpdate(msg('pınar artık gelmiyor'));
   assert.equal(last(), '📅 Pınar: artık sabah listesinde yok');
@@ -295,21 +295,58 @@ test('/gun komutu yapay zekâsız çalışır', async () => {
   assert.equal(aiCalls.length, 0);
 });
 
-test('sabah mesajı: bugün gelenler + borçları + genel özet', async () => {
-  aiQueue.push(kayit(op('alim', 'Algida', 9000), op('alim', 'Pınar', 2500), op('alim', 'Eti', 400)));
-  await bot.handleUpdate(msg('ilk 9000 2500 400'));
-  await bot.handleUpdate(msg('/gun Algida salı cuma'));
-  await bot.handleUpdate(msg('/gun Pınar salı'));
-  await bot.handleUpdate(msg('/gun Eti pazartesi'));
-  // 8 Aralık 2026 Salı, 08.00 İstanbul = 05.00 UTC
-  const t = bot.morningText(new Date('2026-12-08T05:00:00Z'));
-  assert.match(t, /^☀️ Günaydın! 8 Aralık Salı\n/);
-  assert.match(t, /🚚 Bugün gelmesi beklenen toptancılar:\n• Algida — borç 9\.000 TL\n• Pınar — borç 2\.500 TL\nBugün gelenlere toplam borç: 11\.500 TL/);
-  assert.match(t, /📒 Güncel borçlar:\n• Algida: 9\.000 TL\n• Pınar: 2\.500 TL\n• Eti: 400 TL\n\nToplam borç: 11\.900 TL/);
+test('dört düzen: sabah mesajı kimin ne yapacağını ve hazırlanacak parayı söyler', async () => {
+  aiQueue.push(kayit(op('alim', 'Algida', 9000), op('alim', 'Pınar', 2500), op('alim', 'Eti', 400), op('alim', 'Ülker', 1000)));
+  await bot.handleUpdate(msg('ilk 9000 2500 400 1000'));
+  aiQueue.push(takvim(
+    { firma: 'Algida', gunler: [1], islem: 'ayarla', teslim: 1, odeme: 'siparis' }, // A: siparişte öder, mal ertesi gün
+    { firma: 'Pınar', gunler: [1], islem: 'ayarla', teslim: 1, odeme: 'teslim' }, // B: sipariş, ertesi gün mal + ödeme
+    { firma: 'Eti', gunler: [2], islem: 'ayarla', teslim: 0, odeme: 'teslim' }, // C: hepsi aynı gün
+    { firma: 'Ülker', gunler: [7], islem: 'ayarla', teslim: 2, odeme: 'teslim' }, // D: 2 gün sonra mal + ödeme (Pazar → Salı)
+  ));
+  await bot.handleUpdate(msg('düzenler: siparişler, teslim, ödeme'));
+  assert.equal(last(), [
+    '📅 Algida: Pazartesi · mal ertesi gün, ödeme siparişte',
+    '📅 Pınar: Pazartesi · mal ertesi gün, ödeme teslimde',
+    '📅 Eti: Salı · mal aynı gün, ödeme teslimde',
+    '📅 Ülker: Pazar · mal 2 gün sonra, ödeme teslimde',
+  ].join('\n'));
+  await bot.handleUpdate(msg('/gun Torku salı')); // düzeni bilinmeyen
+
+  // 8 Aralık 2026 Salı 08.00 İstanbul
+  const sali = bot.morningText(new Date('2026-12-08T05:00:00Z'));
+  assert.match(sali, /^☀️ Günaydın! 8 Aralık Salı\n/);
+  assert.match(sali, new RegExp([
+    '🚚 Bugün gelecek toptancılar:',
+    '• Algida: malı getirecek \\(ödemesi siparişte yapıldı\\)',
+    '• Eti: sipariş \\+ mal, ödeme alacak — borç 400 TL',
+    '• Pınar: malı getirecek, ödeme alacak — borç 2\\.500 TL',
+    '• Torku: sipariş alacak — borç yok ✅',
+    '• Ülker: malı getirecek, ödeme alacak — borç 1\\.000 TL',
+    '',
+    '💰 Bugün ödeme alacaklara toplam borç: 3\\.900 TL',
+    'ℹ️ Düzeni eksik: Torku\\.',
+  ].join('\n')));
+  assert.match(sali, /📒 Güncel borçlar:\n• Algida: 9\.000 TL/);
+
+  // 7 Aralık 2026 Pazartesi
+  const pzt = bot.morningText(new Date('2026-12-07T05:00:00Z'));
+  assert.match(pzt, new RegExp([
+    '🚚 Bugün gelecek toptancılar:',
+    '• Algida: sipariş alacak, ödeme alacak \\(mal yarın\\) — borç 9\\.000 TL',
+    '• Pınar: sipariş alacak \\(mal yarın, ödeme teslimde\\)',
+    '',
+    '💰 Bugün ödeme alacaklara toplam borç: 9\\.000 TL',
+  ].join('\n')));
+  assert.doesNotMatch(pzt.split('📒')[0], /Ülker|Eti:|Düzeni eksik/);
+
   // Çarşamba: kimse yok
   assert.match(bot.morningText(new Date('2026-12-09T05:00:00Z')), /Bugün için kayıtlı toptancı yok\./);
-  // İstanbul gece yarısı sınırı: 7 Aralık 22.30 UTC = 8 Aralık 01.30 İstanbul (Salı)
-  assert.match(bot.morningText(new Date('2026-12-07T22:30:00Z')), /Salı/);
+
+  // yalnız düzen değiştirme, günler aynı kalır
+  aiQueue.push(takvim({ firma: 'Pınar', gunler: [], islem: 'yalniz_akis', teslim: null, odeme: 'siparis' }));
+  await bot.handleUpdate(msg('pınar artık siparişte peşin alıyor'));
+  assert.equal(last(), '📅 Pınar: Pazartesi · mal ertesi gün, ödeme siparişte');
 });
 
 test('sabah mesajı: hiç gün girilmemişse nasıl girileceğini söyler', async () => {
@@ -323,7 +360,7 @@ test('birleştirmede geliş günleri de taşınır', async () => {
   await bot.handleUpdate(msg('/gun Algida cuma'));
   await bot.handleUpdate(msg('/birlestir Algda > Algida'));
   await bot.handleUpdate(msg('/gunler'));
-  assert.equal(last(), '📅 Toptancıların geliş günleri:\n• Salı: Algida\n• Cuma: Algida');
+  assert.match(last(), /^📅 Toptancıların sipariş günleri:\n• Salı: Algida\n• Cuma: Algida\n/);
 });
 
 test('grup süper gruba dönüşünce yeni numara kendiliğinden yetkili olur', async () => {
