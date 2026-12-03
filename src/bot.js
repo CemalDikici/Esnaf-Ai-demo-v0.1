@@ -17,6 +17,20 @@ export function flowText(f) {
   else if (f.odeme === 'teslim') parts.push('ödeme teslimde');
   return parts.join(', ');
 }
+// Düzeni eksik firma için yalnız eksik parçayı soran cümle.
+export function missingFlowQuestion(f) {
+  const n = f.name;
+  if (f.teslim == null && f.odeme == null) return `${n} malı kaç gün sonra getiriyor, parayı ne zaman alıyor? Örnek: "${n} siparişi yazıp ertesi gün getirir, parayı teslimde alır"`;
+  if (f.teslim == null) return `${n} malı aynı gün mü, ertesi gün mü getiriyor? Örnek: "${n} malı ertesi gün getirir"`;
+  if (f.odeme == null) return `${n} parayı siparişte mi, malı bırakınca mı alıyor? Örnek: "${n} parayı teslimde alır"`;
+  return '';
+}
+
+function pesinNote(aciklama) {
+  const a = String(aciklama || '').trim();
+  return !a || norm(a) === 'pesin' ? 'peşin' : `peşin, ${a}`;
+}
+
 const daysText = (days) => days.length ? days.map((d) => GUN_ADLARI[d - 1]).join(', ') : 'gün yok';
 
 // İstanbul saatine göre haftanın günü: 1 = Pazartesi ... 7 = Pazar
@@ -124,9 +138,9 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
     try {
       const r = await ai.parse(text, firms.map((f) => f.name));
       parsed = r.result;
-      db.logAi({ chatId: msg.chat.id, messageId: msg.message_id, model: ai.model, ...r.usage, ok: true, result: parsed });
+      db.logAi({ chatId: msg.chat.id, messageId: msg.message_id, model: ai.model, ...r.usage, ok: true, result: parsed, inputText: text });
     } catch (e) {
-      db.logAi({ chatId: msg.chat.id, messageId: msg.message_id, model: ai.model, ok: false, error: e.message });
+      db.logAi({ chatId: msg.chat.id, messageId: msg.message_id, model: ai.model, ok: false, error: e.message, inputText: text });
       log('yapay_zeka_hatasi', { messageId: msg.message_id, hata: e.message });
       await reply(msg, '⚠️ Bu mesajı şu an işleyemedim (yapay zekâ cevap vermedi), KAYDEDİLMEDİ. Birazdan tekrar yazar mısınız?');
       return;
@@ -154,6 +168,8 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
     const warnings = [];
     const asks = [];
     db.tx(() => {
+      // 1. geçiş: doğrula ve firmayı bul/oluştur
+      const items = [];
       for (const op of ops) {
         const name = op.firma;
         const amount = toKurus(op.tutar);
@@ -177,24 +193,36 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
           isNew = true;
           db.audit('firma_olusturuldu', user, { firma: firm.name, uid: firm.uid });
         }
+        items.push({ op, firm, isNew, amount });
+      }
+      const opsPerFirm = new Map();
+      for (const it of items) opsPerFirm.set(it.firm.id, (opsPerFirm.get(it.firm.id) || 0) + 1);
+
+      // 2. geçiş: kaydet
+      const base = { chatId: msg.chat.id, messageId: msg.message_id, userId: msg.from?.id, userName: user, rawText: text };
+      for (const { op, firm, isNew, amount } of items) {
         let kind = op.tur;
         if (kind === 'borc_belirsiz') {
           // Hiç hareketi olmayan firmada "ekle" ile "toplam" aynı sonucu verir; sormaya gerek yok.
           if (db.firmHasEntries(firm.id)) {
-            const p = db.addPending({
-              chatId: msg.chat.id, messageId: msg.message_id, userId: msg.from?.id, userName: user,
-              rawText: text, firmId: firm.id, amountKurus: amount, note: op.aciklama,
-            });
+            const p = db.addPending({ ...base, firmId: firm.id, amountKurus: amount, note: op.aciklama });
             asks.push({ id: p.id, firm, amount, balance: db.balanceOf(firm.id) });
             continue;
           }
           kind = 'alim';
         }
         const before = db.balanceOf(firm.id);
-        const e = db.addEntry({
-          firmId: firm.id, kind, amountKurus: amount, note: op.aciklama, chatId: msg.chat.id,
-          messageId: msg.message_id, userId: msg.from?.id, userName: user, rawText: text,
-        });
+        // Kayıtlı borcu olmayan firmaya tek başına gelen ödeme: mal parası aynı anda ödenmiş (peşin alım).
+        // Alım + ödeme olarak yazılır, borç değişmez ("alacaklıyız" görünmesin).
+        if (kind === 'odeme' && before <= 0 && opsPerFirm.get(firm.id) === 1) {
+          const note = pesinNote(op.aciklama);
+          const a = db.addEntry({ ...base, firmId: firm.id, kind: 'alim', amountKurus: amount, note, source: 'pesin' });
+          const b = db.addEntry({ ...base, firmId: firm.id, kind: 'odeme', amountKurus: amount, note, source: 'pesin' });
+          log('kayit', { no: [a.no, b.no], uid: [a.uid, b.uid], firmaUid: firm.uid, tur: 'pesin', kurus: amount });
+          lines.push(`• #${a.no}+#${b.no} ${firm.name}${isNew ? ' 🆕' : ''} — peşin alım ${formatTL(amount)}${op.aciklama && note !== 'peşin' ? ` (${op.aciklama})` : ''}: kayıtlı borç yoktu, mal + ödeme olarak yazdım → ${afterWords(db.balanceOf(firm.id))}`);
+          continue;
+        }
+        const e = db.addEntry({ ...base, firmId: firm.id, kind, amountKurus: amount, note: op.aciklama });
         const after = db.balanceOf(firm.id);
         log('kayit', { no: e.no, uid: e.uid, firmaUid: firm.uid, tur: kind, kurus: amount });
         lines.push(entryLine(e.no, firm.name, isNew, kind, amount, before, after, op.aciklama));
@@ -228,6 +256,7 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
   function applySchedule(msg, items) {
     const user = userName(msg.from);
     const lines = [];
+    const missing = [];
     db.tx(() => {
       for (const t of items) {
         if (!t.firma) continue;
@@ -261,11 +290,16 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
           db.audit('duzen_degisti', user, { firmaUid: firm.uid, once, sonra: db.flowOf(firm.id) });
         }
         const days = db.daysOf(firm.id);
-        const flow = flowText(db.flowOf(firm.id));
+        const fl = db.flowOf(firm.id);
+        const flow = flowText(fl);
         if (t.islem === 'kaldir') lines.push(`📅 ${firm.name}: artık sabah listesinde yok`);
-        else lines.push(`📅 ${firm.name}${isNew ? ' 🆕' : ''}: ${days.length ? daysText(days) : 'geliş günü girilmedi'}${flow ? ' · ' + flow : ''}`);
+        else {
+          lines.push(`📅 ${firm.name}${isNew ? ' 🆕' : ''}: ${days.length ? daysText(days) : 'geliş günü girilmedi'}${flow ? ' · ' + flow : ''}`);
+          if (days.length && (fl.teslim == null || fl.odeme == null)) missing.push({ name: firm.name, ...fl });
+        }
       }
     });
+    if (missing.length) lines.push(`❓ ${missingFlowQuestion(missing[0])}`);
     return lines.length ? lines.join('\n') : '🤔 Hangi toptancının hangi gün geldiğini anlayamadım. Örnek: "Algida her salı ve cuma gelir"';
   }
 
@@ -319,8 +353,8 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
         lines.push(`• ${p.name}: ${p.text}${p.notes.length ? ` (${p.notes.join(', ')})` : ''}${debt}`);
       }
       if (plan.some((p) => p.pay)) lines.push('', `💰 Bugün ödeme alacaklara toplam borç: ${formatTL(cash)}`);
-      const unknown = plan.filter((p) => p.unknown).map((p) => p.name);
-      if (unknown.length) lines.push(`ℹ️ Düzeni eksik: ${unknown.join(', ')}. Örnek: "${unknown[0]} siparişi yazıp ertesi gün getirir, parayı teslimde alır"`);
+      const unknown = plan.filter((p) => p.unknown);
+      if (unknown.length) lines.push(`ℹ️ Düzeni eksik: ${unknown.map((p) => p.name).join(', ')}. ${missingFlowQuestion(unknown[0])}`);
     } else if (!db.schedule().length) {
       lines.push('Henüz toptancı günü girilmedi. Örnek: "Algida her salı ve cuma gelir" yazın.');
     } else {
@@ -404,12 +438,16 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
         const e = db.entry(no);
         if (!e || e.chat_id !== msg.chat.id) return reply(msg, `#${no} numaralı kayıt bulunamadı.`);
         if (e.deleted_at) return reply(msg, `#${no} zaten silinmiş.`);
+        // Peşin alım iki kayıttır (alım + ödeme); biri silinirse diğeri de silinir, borç bozulmasın.
+        const rows = e.source === 'pesin' ? db.pesinPair(e) : [e];
         db.tx(() => {
-          db.deleteEntry(no, user);
-          db.audit('kayit_silindi', user, { no, uid: e.uid });
+          for (const r of rows) {
+            db.deleteEntry(r.no, user);
+            db.audit('kayit_silindi', user, { no: r.no, uid: r.uid });
+          }
         });
-        log('kayit_silindi', { no, uid: e.uid });
-        return reply(msg, `🗑 Silindi: ${entrySummary(e)}\n${e.firm_name}: ${balanceWords(db.balanceOf(e.firm_id))}`);
+        log('kayit_silindi', { nolar: rows.map((r) => r.no) });
+        return reply(msg, `🗑 Silindi: ${rows.map(entrySummary).join(' + ')}\n${e.firm_name}: ${balanceWords(db.balanceOf(e.firm_id))}`);
       }
       case 'geri': {
         const rows = db.lastEntriesOfUser(msg.chat.id, msg.from?.id);

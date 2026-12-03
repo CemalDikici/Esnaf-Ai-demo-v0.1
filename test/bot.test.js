@@ -37,6 +37,7 @@ function msg(text, from = CEMAL, chat = CHAT) {
   return { message: { message_id: ++msgId, chat: { id: chat, type: 'supergroup' }, from, text } };
 }
 const last = () => sent[sent.length - 1].text;
+const noQ = () => last().split('\n❓')[0]; // eksik düzen sorusu olmadan
 
 beforeEach(() => {
   db = openDb(':memory:');
@@ -267,15 +268,15 @@ test('takvim mesajı: ayarla, ekle, kaldır; /gunler listeler', async () => {
   await bot.handleUpdate(msg('algida 9000 mal'));
   aiQueue.push(takvim({ firma: 'Algida', gunler: [2, 5], islem: 'ayarla' }, { firma: 'Pınar', gunler: [4], islem: 'ayarla' }));
   await bot.handleUpdate(msg('algida her salı ve cuma gelir, pınar perşembe'));
-  assert.equal(last(), '📅 Algida: Salı, Cuma\n📅 Pınar 🆕: Perşembe');
+  assert.equal(noQ(), '📅 Algida: Salı, Cuma\n📅 Pınar 🆕: Perşembe');
   aiQueue.push(takvim({ firma: 'Pınar', gunler: [6], islem: 'ekle' }));
   await bot.handleUpdate(msg('pınar cumartesi de gelir'));
-  assert.equal(last(), '📅 Pınar: Perşembe, Cumartesi');
+  assert.equal(noQ(), '📅 Pınar: Perşembe, Cumartesi');
   await bot.handleUpdate(msg('/gunler'));
-  assert.equal(last(), '📅 Toptancıların sipariş günleri:\n• Salı: Algida\n• Perşembe: Pınar\n• Cuma: Algida\n• Cumartesi: Pınar\n\n🔁 Düzenleri:\n• Algida: düzen girilmedi (sipariş/teslim/ödeme)\n• Pınar: düzen girilmedi (sipariş/teslim/ödeme)');
+  assert.equal(noQ(), '📅 Toptancıların sipariş günleri:\n• Salı: Algida\n• Perşembe: Pınar\n• Cuma: Algida\n• Cumartesi: Pınar\n\n🔁 Düzenleri:\n• Algida: düzen girilmedi (sipariş/teslim/ödeme)\n• Pınar: düzen girilmedi (sipariş/teslim/ödeme)');
   aiQueue.push(takvim({ firma: 'Pınar', gunler: [], islem: 'kaldir' }));
   await bot.handleUpdate(msg('pınar artık gelmiyor'));
-  assert.equal(last(), '📅 Pınar: artık sabah listesinde yok');
+  assert.equal(noQ(), '📅 Pınar: artık sabah listesinde yok');
   aiQueue.push(takvim({ firma: 'Eti', gunler: [], islem: 'ayarla' }));
   await bot.handleUpdate(msg('eti gelir'));
   assert.match(last(), /Eti: hangi günler geldiği anlaşılmadı/);
@@ -283,13 +284,13 @@ test('takvim mesajı: ayarla, ekle, kaldır; /gunler listeler', async () => {
 
 test('/gun komutu yapay zekâsız çalışır', async () => {
   await bot.handleUpdate(msg('/gun Coca Cola salı cumaları'));
-  assert.equal(last(), '📅 Coca Cola 🆕: Salı, Cuma');
+  assert.equal(noQ(), '📅 Coca Cola 🆕: Salı, Cuma');
   await bot.handleUpdate(msg('/gun coca cola hafta içi'));
-  assert.equal(last(), '📅 Coca Cola: Pazartesi, Salı, Çarşamba, Perşembe, Cuma');
+  assert.equal(noQ(), '📅 Coca Cola: Pazartesi, Salı, Çarşamba, Perşembe, Cuma');
   await bot.handleUpdate(msg('/gun coca cola her gün'));
   assert.match(last(), /Pazartesi, Salı, Çarşamba, Perşembe, Cuma, Cumartesi, Pazar/);
   await bot.handleUpdate(msg('/gun Coca Cola yok'));
-  assert.equal(last(), '📅 Coca Cola: artık sabah listesinde yok');
+  assert.equal(noQ(), '📅 Coca Cola: artık sabah listesinde yok');
   await bot.handleUpdate(msg('/gun Algida'));
   assert.match(last(), /Kullanım/);
   assert.equal(aiCalls.length, 0);
@@ -346,7 +347,7 @@ test('dört düzen: sabah mesajı kimin ne yapacağını ve hazırlanacak paray�
   // yalnız düzen değiştirme, günler aynı kalır
   aiQueue.push(takvim({ firma: 'Pınar', gunler: [], islem: 'yalniz_akis', teslim: null, odeme: 'siparis' }));
   await bot.handleUpdate(msg('pınar artık siparişte peşin alıyor'));
-  assert.equal(last(), '📅 Pınar: Pazartesi · mal ertesi gün, ödeme siparişte');
+  assert.equal(noQ(), '📅 Pınar: Pazartesi · mal ertesi gün, ödeme siparişte');
 });
 
 test('sabah mesajı: hiç gün girilmemişse nasıl girileceğini söyler', async () => {
@@ -374,4 +375,63 @@ test('grup süper gruba dönüşünce yeni numara kendiliğinden yetkili olur', 
   // yetkisiz bir grubun taşınması yetki vermez
   await bot.handleUpdate({ message: { message_id: 2, chat: { id: OTHER, type: 'group' }, migrate_to_chat_id: -1008888 } });
   assert.deepEqual(bot.allowedChats(), [CHAT, NEW]);
+});
+
+
+// ---------------------------------------------------------------- peşin alım, eksik düzen sorusu, mesaj kaydı
+test('borcu olmayan firmaya tek ödeme: peşin alım (mal + ödeme), borç değişmez; /sil ikisini birden siler', async () => {
+  aiQueue.push(kayit(op('odeme', 'Haribo', 1500)));
+  await bot.handleUpdate(msg("Haribo'ya 1500 ödedik"));
+  assert.match(last(), /• #1\+#2 Haribo 🆕 — peşin alım 1\.500 TL: kayıtlı borç yoktu, mal \+ ödeme olarak yazdım → borç kalmadı ✅/);
+  const h = db.firms()[0];
+  assert.equal(db.balanceOf(h.id), 0);
+  await bot.handleUpdate(msg('/firma haribo'));
+  assert.match(last(), /#1 .* alım \+1\.500 TL \(peşin\)\n#2 .* ödeme −1\.500 TL \(peşin\)/);
+  await bot.handleUpdate(msg('/sil 2'));
+  assert.match(last(), /🗑 Silindi: #1 Haribo alım 1\.500 TL \+ #2 Haribo ödeme 1\.500 TL\nHaribo: borç yok ✅/);
+  assert.equal(db.raw.prepare('SELECT COUNT(*) AS n FROM entries WHERE deleted_at IS NULL').get().n, 0);
+});
+
+test('peşin ödemede açıklama korunur', async () => {
+  aiQueue.push(kayit(op('odeme', 'Doritos', 2000, 'havale')));
+  await bot.handleUpdate(msg("doritos'a 2000 havale"));
+  assert.match(last(), /peşin alım 2\.000 TL \(havale\)/);
+  assert.equal(db.raw.prepare("SELECT note FROM entries WHERE no = 1").get().note, 'peşin, havale');
+});
+
+test('borç varken ödeme normal; aynı mesajda alım + ödeme peşine çevrilmez; ödeme + kalan borç doğru', async () => {
+  aiQueue.push(kayit(op('alim', 'Algida', 5000)));
+  await bot.handleUpdate(msg('algida 5000 mal'));
+  aiQueue.push(kayit(op('odeme', 'Algida', 2000)));
+  await bot.handleUpdate(msg('algidaya 2000 ödedik'));
+  assert.match(last(), /#2 Algida — ödeme 2\.000 TL → kalan borç 3\.000 TL/);
+
+  aiQueue.push(kayit(op('alim', 'Şölen', 2500), op('odeme', 'Şölen', 2500)));
+  await bot.handleUpdate(msg('şölen 2500 mal bıraktı parasını verdik'));
+  assert.match(last(), /Şölen 🆕 — borç eklendi \+2\.500 TL → toplam borç 2\.500 TL\n• #\d+ Şölen — ödeme 2\.500 TL → borç kalmadı ✅/);
+
+  aiQueue.push(kayit(op('odeme', 'Pınar', 2000), op('bakiye', 'Pınar', 4000)));
+  await bot.handleUpdate(msg('pınara 2 bin ödedik kalan borç 4 bin'));
+  const p = db.firms().find((f) => f.name === 'Pınar');
+  assert.equal(db.balanceOf(p.id), 400000);
+  assert.doesNotMatch(last(), /peşin/);
+});
+
+test('takvimde eksik düzen varsa yalnız eksik parçayı sorar', async () => {
+  aiQueue.push(takvim({ firma: 'Doritos', gunler: [4], islem: 'ayarla', teslim: null, odeme: 'siparis' }));
+  await bot.handleUpdate(msg('doritos perşembe gelir siparişte parayı alır'));
+  assert.equal(last(), '📅 Doritos 🆕: Perşembe · ödeme siparişte\n❓ Doritos malı aynı gün mü, ertesi gün mü getiriyor? Örnek: "Doritos malı ertesi gün getirir"');
+  aiQueue.push(takvim({ firma: 'Doritos', gunler: [], islem: 'yalniz_akis', teslim: 1, odeme: null }));
+  await bot.handleUpdate(msg('doritos malı ertesi gün getirir'));
+  assert.equal(last(), '📅 Doritos: Perşembe · mal ertesi gün, ödeme siparişte');
+  await bot.handleUpdate(msg('/gun Torku cuma'));
+  assert.match(last(), /❓ Torku malı kaç gün sonra getiriyor, parayı ne zaman alıyor\?/);
+  // 4 Aralık 2026 Cuma: sabah mesajında da eksik parça sorulur
+  assert.match(bot.morningText(new Date('2026-12-04T05:00:00Z')), /ℹ️ Düzeni eksik: Torku\. Torku malı kaç gün sonra getiriyor/);
+});
+
+test('yapay zekâ kaydında mesaj metni saklanır', async () => {
+  aiQueue.push(kayit(op('alim', 'Algida', 10)));
+  await bot.handleUpdate(msg('algida 10 liralık mal'));
+  assert.equal(db.raw.prepare('SELECT input_text FROM ai_log').get().input_text, 'algida 10 liralık mal');
 });

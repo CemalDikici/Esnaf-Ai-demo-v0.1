@@ -114,6 +114,12 @@ export function openDb(file, { now = () => new Date() } = {}) {
     db.exec('PRAGMA user_version = 3');
     db.exec('COMMIT');
   }
+  if (ver < 4) {
+    db.exec('BEGIN');
+    db.exec('ALTER TABLE ai_log ADD COLUMN input_text TEXT'); // ne yazıldı / bot ne anladı karşılaştırması için
+    db.exec('PRAGMA user_version = 4');
+    db.exec('COMMIT');
+  }
   return wrap(db, now);
 }
 
@@ -198,6 +204,12 @@ function wrap(db, now) {
                 WHERE e.chat_id = ? AND e.message_id = ? AND e.user_id = ? AND e.deleted_at IS NULL ORDER BY e.no`)
         .all(chatId, last.message_id, userId);
     },
+    // Peşin alım çifti (aynı mesaj, aynı firma, source = 'pesin'); silinmemiş olanlar.
+    pesinPair(e) {
+      return q(`SELECT e.*, f.name AS firm_name FROM entries e JOIN firms f ON f.id = e.firm_id
+                WHERE e.chat_id = ? AND e.message_id IS ? AND e.firm_id = ? AND e.source = 'pesin' AND e.deleted_at IS NULL ORDER BY e.no`)
+        .all(e.chat_id, e.message_id, e.firm_id);
+    },
     entriesOfMessage(chatId, messageId) {
       return q('SELECT no FROM entries WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL ORDER BY no').all(chatId, messageId);
     },
@@ -276,10 +288,10 @@ function wrap(db, now) {
 
     // --- kayıtlar
     logAi(r) {
-      q(`INSERT INTO ai_log (uid, created_at, chat_id, message_id, model, input_tokens, output_tokens, reasoning_tokens, cost_usd, ok, error, result_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      q(`INSERT INTO ai_log (uid, created_at, chat_id, message_id, model, input_tokens, output_tokens, reasoning_tokens, cost_usd, ok, error, result_json, input_text)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(randomUUID(), iso(), r.chatId ?? null, r.messageId ?? null, r.model ?? null, r.input ?? null, r.output ?? null,
-          r.reasoning ?? null, r.cost ?? null, r.ok ? 1 : 0, r.error ?? null, r.result ? JSON.stringify(r.result) : null);
+          r.reasoning ?? null, r.cost ?? null, r.ok ? 1 : 0, r.error ?? null, r.result ? JSON.stringify(r.result) : null, r.inputText ?? null);
     },
     aiCostSince(isoDate) {
       return q('SELECT COUNT(*) AS n, COALESCE(SUM(cost_usd), 0) AS cost FROM ai_log WHERE created_at >= ?').get(isoDate);
