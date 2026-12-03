@@ -20,8 +20,8 @@ function fakeTg() {
 function fakeAi() {
   return {
     model: 'test-model',
-    async parse(text, firms) {
-      aiCalls.push({ text, firms });
+    async parse(text, firms, onceki = null) {
+      aiCalls.push({ text, firms, onceki });
       const next = aiQueue.shift();
       if (next instanceof Error) throw next;
       if (!next) throw new Error('beklenmeyen yapay zekâ çağrısı: ' + text);
@@ -434,4 +434,113 @@ test('yapay zekâ kaydında mesaj metni saklanır', async () => {
   aiQueue.push(kayit(op('alim', 'Algida', 10)));
   await bot.handleUpdate(msg('algida 10 liralık mal'));
   assert.equal(db.raw.prepare('SELECT input_text FROM ai_log').get().input_text, 'algida 10 liralık mal');
+});
+
+// ---------------------------------------------------------------- botun sorusuna cevap
+const belirsiz = (soru) => ({ tip: 'belirsiz', islemler: [], sorgu: { firmalar: [], tur: 'bakiye' }, takvim: [], soru });
+const ILGISIZ = { tip: 'ilgisiz', islemler: [], sorgu: { firmalar: [], tur: 'bakiye' }, takvim: [], soru: '' };
+const cevap = (r) => ({ ...r, onceki_ile: true }); // yapay zekâ: "mesaj soruya cevap, önceki mesajla birlikte yorumladım"
+const yanit = (text, from, replyTo) => {
+  const m = msg(text, from);
+  m.message.reply_to_message = { message_id: replyTo, from: { id: 999, is_bot: true } };
+  return m;
+};
+const BELLI = 'belli perşembe geliyor siparişi yazıyor cumartesi günü malı indirip ödemeyi alıyor';
+
+// Saati elle ilerletilen bot (süre testleri için)
+function saatli(baslangic) {
+  let t = Date.parse(baslangic);
+  const clock = () => new Date(t);
+  db = openDb(':memory:', { now: clock });
+  bot = createBot({ db, tg: fakeTg(), ai: fakeAi(), cfg: { allowedChatIds: [CHAT], botUsername: 'BorcBot' }, now: clock });
+  return (dk) => { t += dk * 60_000; };
+}
+
+test('botun sorusuna kısa cevap ("belli") süzgece takılmaz, önceki mesajla birlikte yorumlanır', async () => {
+  aiQueue.push(belirsiz('Hangi firma için not alayım?'));
+  await bot.handleUpdate(msg(BELLI));
+  assert.equal(last(), '🤔 Hangi firma için not alayım?');
+
+  aiQueue.push(cevap(takvim({ firma: 'Belli', gunler: [4], islem: 'ayarla', teslim: 2, odeme: 'teslim' })));
+  await bot.handleUpdate(msg('belli'));
+  assert.deepEqual(aiCalls[1].onceki, { mesaj: BELLI, soru: 'Hangi firma için not alayım?', islendi: false });
+  assert.equal(last(), '📅 Belli 🆕: Perşembe · mal 2 gün sonra, ödeme teslimde');
+  assert.equal(db.raw.prepare('SELECT input_text FROM ai_log ORDER BY id DESC').get().input_text,
+    `[önceki mesaj: ${BELLI}] [botun sorusu: Hangi firma için not alayım?] belli`);
+
+  // soru kapandı: sıradan sohbet yine yapay zekâya gitmez
+  await bot.handleUpdate(msg('tamam'));
+  assert.equal(aiCalls.length, 2);
+  // 5 Aralık Cumartesi sabahı: Belli malı getirip parayı alacak
+  assert.match(bot.morningText(new Date('2026-12-05T05:00:00Z')), /• Belli: malı getirecek, ödeme alacak — borç yok ✅/);
+});
+
+test('Telegram\'da soruya "Yanıtla" ile başkası cevap verse de bağlanır; kayıtta önceki mesaj da saklanır', async () => {
+  aiQueue.push(kayit(op('alim', 'Algida', 9000)));
+  await bot.handleUpdate(msg('algida 9000 mal'));
+  aiQueue.push(belirsiz("Algida'ya ne kadar ödediniz?"));
+  await bot.handleUpdate(msg('algidaya ödeme yaptık'));
+  const soruNo = 900 + sent.length; // sahte Telegram'ın soru mesajına verdiği numara
+
+  aiQueue.push(cevap(kayit(op('odeme', 'Algida', 3000))));
+  await bot.handleUpdate(yanit('3 bin', ORTAK, soruNo));
+  assert.equal(aiCalls[2].onceki.soru, "Algida'ya ne kadar ödediniz?");
+  assert.match(last(), /Kaydettim \(Ortak\):\n• #2 Algida — ödeme 3\.000 TL → kalan borç 6\.000 TL/);
+  assert.equal(db.raw.prepare('SELECT raw_text FROM entries WHERE no = 2').get().raw_text, 'algidaya ödeme yaptık\n↳ 3 bin');
+  // soru kapandı: aynı soruya ikinci yanıt bağlanmaz
+  await bot.handleUpdate(yanit('tamam', ORTAK, soruNo));
+  assert.equal(aiCalls.length, 3);
+});
+
+test('soru yalnız sorulan kişinin mesajına bağlanır; 15 dakika sonra süzgeç yine çalışır', async () => {
+  const ileri = saatli('2026-12-03T09:00:00Z');
+  aiQueue.push(belirsiz('Hangi firma için not alayım?'));
+  await bot.handleUpdate(msg('perşembe geliyor siparişi yazıyor'));
+  await bot.handleUpdate(msg('tamam', ORTAK)); // başkasının sohbeti
+  assert.equal(aiCalls.length, 1);
+  ileri(16);
+  await bot.handleUpdate(msg('belli')); // süre geçti
+  assert.equal(aiCalls.length, 1);
+});
+
+test('cevap olmayan sohbet soruyu kapatmaz; soran kişi başka işe geçince soru kapanır', async () => {
+  aiQueue.push(belirsiz('Hangi firma için not alayım?'));
+  await bot.handleUpdate(msg('perşembe geliyor siparişi yazıyor'));
+  aiQueue.push(ILGISIZ);
+  await bot.handleUpdate(msg('bir dakika'));
+  assert.equal(sent.length, 1); // sessiz kaldı
+  aiQueue.push(kayit(op('alim', 'Pınar', 2000))); // soruyla ilgisiz, kendi başına tam kayıt
+  await bot.handleUpdate(msg('pınardan 2000 mal aldık'));
+  assert.ok(aiCalls[2].onceki);
+  assert.equal(db.raw.prepare('SELECT raw_text FROM entries').get().raw_text, 'pınardan 2000 mal aldık');
+  await bot.handleUpdate(msg('tamam'));
+  assert.equal(aiCalls.length, 3);
+});
+
+test('eksik düzen sorusuna "ertesi gün" cevabı firmaya bağlanır', async () => {
+  aiQueue.push(takvim({ firma: 'Doritos', gunler: [4], islem: 'ayarla', teslim: null, odeme: 'siparis' }));
+  await bot.handleUpdate(msg('doritos perşembe gelir siparişte parayı alır'));
+  aiQueue.push(cevap(takvim({ firma: 'Doritos', gunler: [], islem: 'yalniz_akis', teslim: 1, odeme: null })));
+  await bot.handleUpdate(msg('ertesi gün'));
+  assert.equal(aiCalls[1].onceki.islendi, true);
+  assert.match(aiCalls[1].onceki.soru, /❓ Doritos malı aynı gün mü, ertesi gün mü getiriyor\?/);
+  assert.equal(last(), '📅 Doritos: Perşembe · mal ertesi gün, ödeme siparişte');
+});
+
+test('sabah mesajındaki eksik düzen sorusuna gruptan herkes 3 saat içinde cevap verebilir', async () => {
+  const ileri = saatli('2026-12-10T04:30:00Z'); // 10 Aralık Perşembe 07.30
+  await bot.handleUpdate(msg('/gun Doritos perşembe'));
+  ileri(30); // 08.00 — Cemal'e sorulan sorunun süresi doldu
+  await bot.sendMorning(CHAT);
+  assert.match(last(), /ℹ️ Düzeni eksik: Doritos\. Doritos malı kaç gün sonra getiriyor/);
+  ileri(60);
+  aiQueue.push(cevap(takvim({ firma: 'Doritos', gunler: [], islem: 'yalniz_akis', teslim: 1, odeme: 'teslim' })));
+  await bot.handleUpdate(msg('ertesi gün getiriyor parayı teslimde alıyor', ORTAK));
+  assert.deepEqual(aiCalls[0].onceki, {
+    mesaj: '', islendi: true,
+    soru: 'Doritos malı kaç gün sonra getiriyor, parayı ne zaman alıyor? Örnek: "Doritos siparişi yazıp ertesi gün getirir, parayı teslimde alır"',
+  });
+  assert.equal(last(), '📅 Doritos: Perşembe · mal ertesi gün, ödeme teslimde');
+  await bot.handleUpdate(msg('tamam', ORTAK)); // soru kapandı
+  assert.equal(aiCalls.length, 1);
 });

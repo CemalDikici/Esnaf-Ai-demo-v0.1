@@ -18,6 +18,7 @@ Bot: `@yesil_bahce_borc_bot` · Sunucu: Hostinger `/docker/manav-borc` (Sormix v
 | `Algida'ya ne kadar borcumuz var?` / `Toplam borç ne kadar?` / `Algida hareketleri` | cevaplar |
 | `Algida her salı ve cuma gelir` / `Eti cumartesi de gelir` / `Coca-Cola artık gelmiyor` | toptancının sipariş günleri |
 | `Pınar siparişi yazıp ertesi gün getirir, parayı teslimde alır` | sipariş/teslim/ödeme düzeni |
+| Bot soru sorarsa (`🤔 Hangi firma için not alayım?`) → kısa cevap: `belli` | önceki mesajla birlikte anlar ve kaydeder |
 | `günaydın`, `domates 40 lira oldu` | sessiz kalır (borçla ilgisiz) |
 
 Bir mesajda birden çok işlem olabilir (`Pınar'a 500 ödedik, Eti'den 2 bin mal aldık`). Yazım farkları
@@ -57,6 +58,10 @@ yalnız eksik parça sorulur. Bot 08.00'de kapalıysa 2 saat içinde telafi eder
 - Yalnız `ALLOWED_CHAT_IDS` gruplarında çalışır; başka yerde yalnız `/kimlik` cevaplanır. Grup süper gruba
   dönüşüp numarası değişirse yeni numara kendiliğinden yetkilendirilir.
 - Aynı Telegram mesajı iki kez işlenmez (`processed` tablosu).
+- Botun soruları (`sorular` tablosu): soruyu soranın 15 dk içindeki mesajı, sabah mesajındaki soruya gruptan herkesin
+  3 saat içindeki mesajı ve soruya Telegram'da "Yanıtla" ile yazılan mesaj (24 saat) ön süzgece takılmadan soruyla
+  birlikte yapay zekâya gider. Yapay zekâ mesajın cevap olduğunu söylerse (`onceki_ile`) ya da soruyu soran başka bir
+  işe geçerse soru kapanır. Kayıtta önceki mesaj ile cevap birlikte saklanır.
 
 ## Kod
 | Dosya | Görev |
@@ -64,21 +69,22 @@ yalnız eksik parça sorulur. Bot 08.00'de kapalıysa 2 saat içinde telafi eder
 | `src/index.js` | long polling (webhook/port yok), günlük yedek, sabah mesajı zamanlayıcısı |
 | `src/bot.js` | iş mantığı: kayıt, sorgu, komutlar, düğmeler, takvim, sabah mesajı |
 | `src/ai.js` | OpenAI Responses API, `json_schema` (strict) çıktı; istem ve şema burada |
-| `src/db.js` | SQLite (`node:sqlite`, ek paket yok), şema sürümleri (`PRAGMA user_version`, şu an 4) |
+| `src/db.js` | SQLite (`node:sqlite`, ek paket yok), şema sürümleri (`PRAGMA user_version`, şu an 5) |
 | `src/text.js` | Türkçe ad sadeleştirme, ekli yazım eşleştirme |
 | `src/money.js` | kuruş (tam sayı) hesap, TL biçimi |
 | `src/telegram.js` | Bot API istemcisi (token hiçbir loga/hata mesajına girmez) |
 
 Yapay zekâya yalnız borç/ödeme/toptancı ile ilgili olabilecek mesajlar gider (rakam, "borç", "ödedik",
-gün adları, kayıtlı firma adı...). Model `gpt-5.4-mini` (reasoning low); mesaj başı ~0,0013 $.
+gün adları, kayıtlı firma adı...) ve botun sorusuna cevap olabilecek mesajlar. Model `gpt-5.4-mini` (reasoning low); mesaj başı ~0,0013 $.
 Her çağrı `ai_log` tablosuna token, maliyet, mesaj metni ve sonuçla yazılır (`/maliyet`).
 
 ## Test
 ```
-npm test                 # 38 test, ağ gerektirmez (sahte Telegram + sahte yapay zekâ)
+npm test                 # 45 test, ağ gerektirmez (sahte Telegram + sahte yapay zekâ)
 ```
 İstem değişince gerçek modelle deneme (ücretli, ~0,11 $): `eval/istem-denemesi.mjs` + `eval/vakalar.json`
-(55 örnek mesaj; `beklenen` birebir doğru cevap, `kabul` zararsız sayılan diğerleri). Komut dosyanın başında.
+(68 örnek mesaj; `beklenen` birebir doğru cevap, `kabul` zararsız sayılan diğerleri, `onceki` botun sorusuna
+verilen cevap vakaları). Komut dosyanın başında.
 
 ## Sunucu (Hostinger)
 ```

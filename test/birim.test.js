@@ -5,7 +5,7 @@ import { toKurus, formatTL } from '../src/money.js';
 import { computeBalance } from '../src/db.js';
 import { parseCommand } from '../src/bot.js';
 import { splitText } from '../src/telegram.js';
-import { validate, createAi } from '../src/ai.js';
+import { validate, createAi, buildUserPrompt } from '../src/ai.js';
 
 test('norm: Türkçe harfler ve işaretler', () => {
   assert.equal(norm("Pınar'dan"), 'pinardan');
@@ -120,4 +120,16 @@ test('ai: 400 hatasını tekrar denemez', async () => {
   const ai = createAi({ apiKey: 'k', model: 'm', reasoning: null, priceInPer1M: 1, priceOutPer1M: 1, fetchImpl, sleep: async () => {} });
   await assert.rejects(ai.parse('x', []), /400/);
   assert.equal(calls, 1);
+});
+
+test('buildUserPrompt: botun sorusu varsa önceki konuşma bölümü eklenir', () => {
+  assert.equal(buildUserPrompt('x', []), 'Kayıtlı firmalar: (henüz kayıtlı firma yok)\n\nMesaj:\nx');
+  assert.equal(
+    buildUserPrompt('belli', ['Algida'], { mesaj: 'perşembe geliyor', soru: 'Hangi firma?', islendi: false }),
+    'Kayıtlı firmalar: Algida\n\nÖnceki konuşma:\nKullanıcının önceki mesajı: perşembe geliyor\nSenin sorun: Hangi firma?\n'
+      + 'Durum: önceki mesaj eksik olduğu için KAYDEDİLMEDİ.\n\nYeni mesaj:\nbelli');
+  assert.match(buildUserPrompt('ertesi gün', [], { mesaj: '', soru: 'Doritos?', islendi: true }),
+    /\n\nÖnceki konuşma:\nSenin sorun: Doritos\?\nDurum: önceki bilgiler kaydedildi; yalnız eksik bilgi soruldu\.\n\nYeni mesaj:\nertesi gün$/);
+  assert.equal(validate({ tip: 'ilgisiz' }).onceki_ile, false);
+  assert.equal(validate({ tip: 'ilgisiz', onceki_ile: true }).onceki_ile, true);
 });

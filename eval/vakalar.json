@@ -1,5 +1,5 @@
 {
- "aciklama": "Gerçek OpenAI ile istem denemesi. 'beklenen' birebir doğru cevap; 'kabul' zararsız sayılan diğer cevaplar. Biçim: eval/istem-denemesi.mjs içindeki ozet().",
+ "aciklama": "Gerçek OpenAI ile istem denemesi. 'beklenen' birebir doğru cevap; 'kabul' zararsız sayılan diğer cevaplar. Biçim: eval/istem-denemesi.mjs içindeki ozet(). 'onceki' = botun az önce sorduğu soru (mesaj, soru, islendi); beklenen ' ·önceki' ile bitiyorsa yapay zekâ yeni mesajı soruyla birlikte yorumlamalı (onceki_ile: true), bitmiyorsa yok saymalı.",
  "firmalar": [
   "Algida",
   "Pınar",
@@ -252,6 +252,116 @@
    "kabul": [
     "borc_belirsiz Pınar 3000"
    ]
+  },
+  {
+   "mesaj": "belli perşembe geliyor siparişi yazıyor cumartesi günü malı indirip ödemeyi alıyor",
+   "beklenen": "takvim ayarla Belli Per t2 teslim"
+  },
+  {
+   "mesaj": "yıldız salı ve cuma gelir",
+   "beklenen": "takvim ayarla Yıldız Sal,Cum"
+  },
+  {
+   "mesaj": "Doğuş'a 1500 ödedik",
+   "beklenen": "odeme Doğuş 1500"
+  },
+  {
+   "mesaj": "Algida'nın bu hafta ne zaman geleceği belli değil",
+   "beklenen": "ilgisiz",
+   "kabul": [
+    "belirsiz"
+   ]
+  },
+  {
+   "mesaj": "yarın perşembe geliyor siparişi yazacak",
+   "beklenen": "belirsiz",
+   "kabul": [
+    "ilgisiz"
+   ]
+  },
+  {
+   "mesaj": "belli",
+   "onceki": {
+    "mesaj": "belli perşembe geliyor siparişi yazıyor cumartesi günü malı indirip ödemeyi alıyor",
+    "soru": "Hangi firma için not alayım?",
+    "islendi": false
+   },
+   "beklenen": "takvim ayarla Belli Per t2 teslim ·önceki"
+  },
+  {
+   "mesaj": "Belli firması için",
+   "onceki": {
+    "mesaj": "belli perşembe geliyor siparişi yazıyor cumartesi günü malı indirip ödemeyi alıyor",
+    "soru": "Hangi firma için not alayım?",
+    "islendi": false
+   },
+   "beklenen": "takvim ayarla Belli Per t2 teslim ·önceki"
+  },
+  {
+   "mesaj": "3 bin",
+   "onceki": {
+    "mesaj": "algidaya ödeme yaptık",
+    "soru": "Algida'ya ne kadar ödeme yaptınız?",
+    "islendi": false
+   },
+   "beklenen": "odeme Algida 3000 ·önceki"
+  },
+  {
+   "mesaj": "ertesi gün",
+   "onceki": {
+    "mesaj": "doritos perşembe gelir siparişte parayı alır",
+    "soru": "📅 Doritos: Perşembe · ödeme siparişte\n❓ Doritos malı aynı gün mü, ertesi gün mü getiriyor? Örnek: \"Doritos malı ertesi gün getirir\"",
+    "islendi": true
+   },
+   "beklenen": "takvim yalniz_akis Doritos t1 ·önceki",
+   "kabul": [
+    "takvim yalniz_akis Doritos t1 siparis ·önceki",
+    "takvim ayarla Doritos Per t1 siparis ·önceki",
+    "takvim ayarla Doritos Per t1 ·önceki"
+   ]
+  },
+  {
+   "mesaj": "ertesi gün getiriyor parayı teslimde alıyor",
+   "onceki": {
+    "mesaj": "",
+    "soru": "Doritos malı kaç gün sonra getiriyor, parayı ne zaman alıyor? Örnek: \"Doritos siparişi yazıp ertesi gün getirir, parayı teslimde alır\"",
+    "islendi": true
+   },
+   "beklenen": "takvim yalniz_akis Doritos t1 teslim ·önceki"
+  },
+  {
+   "mesaj": "pınardan 2000 mal aldık",
+   "onceki": {
+    "mesaj": "perşembe geliyor siparişi yazıyor",
+    "soru": "Hangi firma için not alayım?",
+    "islendi": false
+   },
+   "beklenen": "alim Pınar 2000",
+   "kabul": [
+    "alim Pınar 2000 ·önceki"
+   ]
+  },
+  {
+   "mesaj": "tamam bir bakayım",
+   "onceki": {
+    "mesaj": "algidaya ödeme yaptık",
+    "soru": "Algida'ya ne kadar ödeme yaptınız?",
+    "islendi": false
+   },
+   "beklenen": "ilgisiz",
+   "kabul": [
+    "belirsiz",
+    "belirsiz ·önceki"
+   ]
+  },
+  {
+   "mesaj": "Algida'ya 3 bin ödedik",
+   "onceki": {
+    "mesaj": "",
+    "soru": "Doritos malı kaç gün sonra getiriyor, parayı ne zaman alıyor? Örnek: \"Doritos siparişi yazıp ertesi gün getirir, parayı teslimde alır\"",
+    "islendi": true
+   },
+   "beklenen": "odeme Algida 3000"
   }
  ]
 }

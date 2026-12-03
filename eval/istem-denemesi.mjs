@@ -35,13 +35,16 @@ export function ozet(r) {
 let cost = 0;
 const sonuc = await Promise.all(vakalar.map(async (v) => {
   try {
-    const r = await ai.parse(v.mesaj, firmalar);
+    const r = await ai.parse(v.mesaj, firmalar, v.onceki || null);
     cost += r.usage.cost;
-    return { ...v, cevap: ozet(r.result), soru: r.result.soru };
+    return { ...v, cevap: ozet(r.result) + (v.onceki && r.result.onceki_ile ? ' ·önceki' : ''), soru: r.result.soru };
   } catch (e) {
     return { ...v, cevap: `HATA ${e.message}` };
   }
 }));
+
+// Botun sorusuna cevap vakalarında önceki konuşma da gösterilir.
+const etiket = (v) => (v.onceki ? `[önceki: ${v.onceki.mesaj || '—'} | soru: ${v.onceki.soru.split('\n').pop()}] ` : '') + v.mesaj;
 
 let birebir = 0;
 let kabulEdilen = 0;
@@ -50,10 +53,10 @@ for (const v of sonuc) {
   if (v.cevap === v.beklenen) birebir++;
   else if ((v.kabul || []).includes(v.cevap)) {
     kabulEdilen++;
-    console.log(`~ ${v.mesaj}\n    → ${v.cevap} (kabul edilebilir)`);
+    console.log(`~ ${etiket(v)}\n    → ${v.cevap} (kabul edilebilir)`);
   } else {
     yanlis.push(v);
-    console.log(`✗ ${v.mesaj}\n    → ${v.cevap}${v.soru ? ` | soru: ${v.soru}` : ''}\n    beklenen: ${v.beklenen}`);
+    console.log(`✗ ${etiket(v)}\n    → ${v.cevap}${v.soru ? ` | soru: ${v.soru}` : ''}\n    beklenen: ${v.beklenen}`);
   }
 }
 console.log(`\n${sonuc.length} vaka: ${birebir} birebir, ${kabulEdilen} kabul edilebilir, ${yanlis.length} yanlış · maliyet ${cost.toFixed(4)} $`);

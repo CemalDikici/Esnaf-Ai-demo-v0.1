@@ -90,11 +90,10 @@ async function morning(db, tg, bot, cfg) {
   if (db.kvGet('sabah_mesaji') === day) return;
   morningBusy = true;
   try {
-    const text = bot.morningText(new Date());
     for (const chatId of chats) {
       const key = `sabah_mesaji_${chatId}`;
       if (db.kvGet(key) === day) continue;
-      await tg.send(chatId, text);
+      await bot.sendMorning(chatId, new Date());
       db.kvSet(key, day);
     }
     db.kvSet('sabah_mesaji', day);

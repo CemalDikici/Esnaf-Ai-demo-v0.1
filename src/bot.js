@@ -6,6 +6,13 @@ import { toKurus, formatTL, MAX_TL } from './money.js';
 // Yapay zekâya yalnız borç/ödeme ile ilgili olabilecek mesajlar gider (gereksiz maliyet olmasın).
 const RELEVANT = /\d|bor[çc]|[öo]de|kaç|kac|ne kadar|toplam|kalan|hesap|\bbin\b|milyon|fatura|havale|eft|\bçek\b|senet|bakiye|hareket|mal ald|alacak|pazartesi|sal[ıi]|[çc]ar[şs]amba|per[şs]embe|cuma|pazar|her g[üu]n|hafta i[çc]i|gelir\b|gelmiyor|u[ğg]rar|sipari[şs]|teslim|getir|pe[şs]in/i;
 
+// Botun sorusuna verilen cevap ("Hangi firma?" → "belli") ön süzgece takılmaz, önceki mesajla birlikte yorumlanır:
+// soruyu soranın SORU_SURESI_DK içindeki mesajları, sabah mesajındaki soruya gruptan herkesin SABAH_SORUSU_SAAT
+// içindeki mesajları ve Telegram'da soruya "Yanıtla" ile yazılan mesaj (YANIT_SURESI_SAAT).
+const SORU_SURESI_DK = 15;
+const SABAH_SORUSU_SAAT = 3;
+const YANIT_SURESI_SAAT = 24;
+
 export const GUN_ADLARI = ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar'];
 const GUN_NORM = ['pazartesi', 'sali', 'carsamba', 'persembe', 'cuma', 'cumartesi', 'pazar'];
 export function flowText(f) {
@@ -130,25 +137,41 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
 
   async function handleFreeText(msg, text) {
     const firms = db.firms();
-    const n = norm(text);
-    const mentionsFirm = firms.some((f) => f.norm.length >= 3 && n.includes(f.norm));
-    if (!RELEVANT.test(text) && !mentionsFirm) return;
+    const acik = openQuestionFor(msg); // botun bu mesajdan cevap beklediği soru
+    if (!acik) {
+      const n = norm(text);
+      const mentionsFirm = firms.some((f) => f.norm.length >= 3 && n.includes(f.norm));
+      if (!RELEVANT.test(text) && !mentionsFirm) return;
+    }
+    const onceki = acik ? { mesaj: acik.mesaj, soru: acik.soru, islendi: !!acik.islendi } : null;
+    const inputText = onceki ? `${onceki.mesaj ? `[önceki mesaj: ${onceki.mesaj}] ` : ''}[botun sorusu: ${onceki.soru}] ${text}` : text;
 
     let parsed;
     try {
-      const r = await ai.parse(text, firms.map((f) => f.name));
+      const r = await ai.parse(text, firms.map((f) => f.name), onceki);
       parsed = r.result;
-      db.logAi({ chatId: msg.chat.id, messageId: msg.message_id, model: ai.model, ...r.usage, ok: true, result: parsed, inputText: text });
+      db.logAi({ chatId: msg.chat.id, messageId: msg.message_id, model: ai.model, ...r.usage, ok: true, result: parsed, inputText });
     } catch (e) {
-      db.logAi({ chatId: msg.chat.id, messageId: msg.message_id, model: ai.model, ok: false, error: e.message, inputText: text });
+      db.logAi({ chatId: msg.chat.id, messageId: msg.message_id, model: ai.model, ok: false, error: e.message, inputText });
       log('yapay_zeka_hatasi', { messageId: msg.message_id, hata: e.message });
       await reply(msg, '⚠️ Bu mesajı şu an işleyemedim (yapay zekâ cevap vermedi), KAYDEDİLMEDİ. Birazdan tekrar yazar mısınız?');
       return;
     }
 
+    let rawText = text;
+    if (acik) {
+      const cevap = parsed.onceki_ile === true;
+      // Soru kapanır: mesaj sorunun cevabıysa ya da soruyu soran kişi başka bir işe geçtiyse (eski bağlam sonraki mesajlara karışmasın).
+      if (cevap || (acik.user_id != null && acik.user_id === msg.from?.id && parsed.tip !== 'ilgisiz')) db.closeQuestion(acik.id, msg.message_id);
+      if (cevap && onceki.mesaj) rawText = `${onceki.mesaj}\n↳ ${text}`;
+      log('soru_cevabi', { soruUid: acik.uid, messageId: msg.message_id, cevap, tip: parsed.tip });
+    }
+
     if (parsed.tip === 'ilgisiz') return;
     if (parsed.tip === 'belirsiz' || (parsed.tip === 'kayit' && !parsed.islemler.length)) {
-      await reply(msg, `🤔 ${parsed.soru || 'Tam anlayamadım. Firma ve tutarı yazar mısınız? Örnek: "Algida\'ya 3.000 TL ödedik"'}`);
+      const soru = parsed.soru || 'Tam anlayamadım. Firma ve tutarı yazar mısınız? Örnek: "Algida\'ya 3.000 TL ödedik"';
+      const sent = await reply(msg, `🤔 ${soru}`);
+      remember(msg, sent, { mesaj: rawText, soru, islendi: false });
       return;
     }
     if (parsed.tip === 'sorgu') {
@@ -156,10 +179,31 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
       return;
     }
     if (parsed.tip === 'takvim') {
-      await reply(msg, applySchedule(msg, parsed.takvim));
+      await replySchedule(msg, parsed.takvim, rawText);
       return;
     }
-    await record(msg, text, parsed.islemler);
+    await record(msg, rawText, parsed.islemler);
+  }
+
+  // ---------------------------------------------------------------- botun soruları
+  function openQuestionFor(msg) {
+    const t = now().getTime();
+    const ago = (ms) => new Date(t - ms).toISOString();
+    return db.openQuestion(msg.chat.id, {
+      replyTo: msg.reply_to_message?.message_id ?? null,
+      replySince: ago(YANIT_SURESI_SAAT * 3600_000),
+      userId: msg.from?.id ?? null,
+      userSince: ago(SORU_SURESI_DK * 60_000),
+      chatSince: ago(SABAH_SORUSU_SAAT * 3600_000),
+    });
+  }
+
+  function remember(msg, sent, { mesaj, soru, islendi }) {
+    const s = db.addQuestion({
+      chatId: msg.chat.id, userId: msg.from?.id ?? null, messageId: msg.message_id,
+      botMessageId: sent?.message_id ?? null, mesaj, soru, islendi,
+    });
+    log('soru_soruldu', { soruUid: s.uid, messageId: msg.message_id });
   }
 
   async function record(msg, text, ops) {
@@ -253,10 +297,19 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
   }
 
   // ---------------------------------------------------------------- geliş günleri ve sipariş/teslim/ödeme düzeni
+  // Cevabı yazar; içinde soru/uyarı varsa (eksik düzen, anlaşılmayan gün) cevabı beklenen soru olarak saklar.
+  async function replySchedule(msg, items, mesaj) {
+    const r = applySchedule(msg, items);
+    const sent = await reply(msg, r.text);
+    if (r.soru) remember(msg, sent, { mesaj, soru: r.soru, islendi: r.islendi });
+    return sent;
+  }
+
   function applySchedule(msg, items) {
     const user = userName(msg.from);
     const lines = [];
     const missing = [];
+    let applied = 0;
     db.tx(() => {
       for (const t of items) {
         if (!t.firma) continue;
@@ -289,6 +342,7 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
           db.setFlow(firm.id, { teslim, odeme });
           db.audit('duzen_degisti', user, { firmaUid: firm.uid, once, sonra: db.flowOf(firm.id) });
         }
+        applied++;
         const days = db.daysOf(firm.id);
         const fl = db.flowOf(firm.id);
         const flow = flowText(fl);
@@ -300,7 +354,13 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
       }
     });
     if (missing.length) lines.push(`❓ ${missingFlowQuestion(missing[0])}`);
-    return lines.length ? lines.join('\n') : '🤔 Hangi toptancının hangi gün geldiğini anlayamadım. Örnek: "Algida her salı ve cuma gelir"';
+    if (!lines.length) {
+      const s = '🤔 Hangi toptancının hangi gün geldiğini anlayamadım. Örnek: "Algida her salı ve cuma gelir"';
+      return { text: s, soru: s, islendi: false };
+    }
+    const text = lines.join('\n');
+    const soruVar = lines.some((l) => l.startsWith('❓') || l.startsWith('⚠️'));
+    return { text, soru: soruVar ? text : '', islendi: applied > 0 };
   }
 
   function scheduleText() {
@@ -339,11 +399,13 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
     return plan;
   }
 
-  function morningText(date = now()) {
+  // Sabah mesajı: { text, soru } — soru, bugün gelecek ve düzeni eksik ilk firma için sorulan cümle ('' = yok).
+  function morning(date = now()) {
     const wd = istanbulWeekday(date);
     const title = new Intl.DateTimeFormat('tr-TR', { timeZone: 'Europe/Istanbul', day: 'numeric', month: 'long', weekday: 'long' }).format(date);
     const lines = [`☀️ Günaydın! ${title}`, '', '🚚 Bugün gelecek toptancılar:'];
     const plan = todayPlan(wd);
+    let soru = '';
     if (plan.length) {
       let cash = 0;
       for (const p of plan) {
@@ -354,14 +416,30 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
       }
       if (plan.some((p) => p.pay)) lines.push('', `💰 Bugün ödeme alacaklara toplam borç: ${formatTL(cash)}`);
       const unknown = plan.filter((p) => p.unknown);
-      if (unknown.length) lines.push(`ℹ️ Düzeni eksik: ${unknown.map((p) => p.name).join(', ')}. ${missingFlowQuestion(unknown[0])}`);
+      if (unknown.length) {
+        soru = missingFlowQuestion(unknown[0]);
+        lines.push(`ℹ️ Düzeni eksik: ${unknown.map((p) => p.name).join(', ')}. ${soru}`);
+      }
     } else if (!db.schedule().length) {
       lines.push('Henüz toptancı günü girilmedi. Örnek: "Algida her salı ve cuma gelir" yazın.');
     } else {
       lines.push('Bugün için kayıtlı toptancı yok.');
     }
     lines.push('', ...summaryLines('📒 Güncel borçlar:'));
-    return lines.join('\n');
+    return { text: lines.join('\n'), soru };
+  }
+
+  const morningText = (date) => morning(date).text;
+
+  // Zamanlayıcının gruba attığı sabah mesajı; içindeki soruya gruptan herkes cevap verebilir.
+  async function sendMorning(chatId, date = now()) {
+    const { text, soru } = morning(date);
+    const sent = await tg.send(chatId, text);
+    if (soru) {
+      const s = db.addQuestion({ chatId, userId: null, botMessageId: sent?.message_id ?? null, mesaj: '', soru, islendi: true });
+      log('soru_soruldu', { soruUid: s.uid, sabah: true });
+    }
+    return sent;
   }
 
   // ---------------------------------------------------------------- sorgu
@@ -495,8 +573,12 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
       }
       case 'gunler':
         return reply(msg, scheduleText());
-      case 'sabah':
-        return reply(msg, morningText());
+      case 'sabah': {
+        const { text, soru } = morning();
+        const sent = await reply(msg, text);
+        if (soru) remember(msg, sent, { mesaj: '', soru, islendi: true });
+        return sent;
+      }
       case 'gun': {
         const words = args.split(/\s+/).filter(Boolean);
         const days = [];
@@ -519,7 +601,7 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
         }
         const name = words.join(' ');
         if (!name || (!days.length && !clear)) return reply(msg, 'Kullanım: /gun Algida salı cuma  (silmek için: /gun Algida yok)');
-        return reply(msg, applySchedule(msg, [{ firma: name, gunler: [...new Set(days)].sort(), islem: clear ? 'kaldir' : 'ayarla' }]));
+        return replySchedule(msg, [{ firma: name, gunler: [...new Set(days)].sort(), islem: clear ? 'kaldir' : 'ayarla' }], String(msg.text || ''));
       }
       case 'maliyet': {
         const d = now();
@@ -589,6 +671,7 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
   return {
     handleUpdate,
     morningText,
+    sendMorning,
     allowedChats,
     setUsername(u) { username = u; },
   };

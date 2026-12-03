@@ -1,6 +1,6 @@
 // Grup mesajını OpenAI ile anlamlandırır (Responses API, şemaya bağlı JSON çıktısı).
 
-export const SYSTEM_PROMPT = `Sen Yeşil Bahçe Manav'ın borç defteri asistanısın. Dükkan sahipleri bir Telegram grubunda tedarikçi firmalara olan borçlarını ve yaptıkları ödemeleri yazar. Sana gelen TEK bir mesajı inceleyip yalnızca şemaya uygun JSON döndürürsün.
+export const SYSTEM_PROMPT = `Sen Yeşil Bahçe Manav'ın borç defteri asistanısın. Dükkan sahipleri bir Telegram grubunda tedarikçi firmalara olan borçlarını ve yaptıkları ödemeleri yazar. Sana gelen mesajı (varsa önceki konuşmayla birlikte) inceleyip yalnızca şemaya uygun JSON döndürürsün.
 
 "tip" alanı:
 - "kayit": mesaj bir veya daha fazla borç/ödeme bilgisi veriyor.
@@ -16,7 +16,7 @@ export const SYSTEM_PROMPT = `Sen Yeşil Bahçe Manav'ın borç defteri asistan�
 - "borc_belirsiz": "X'e N borç var", "X'e N borcumuz var" gibi, firma ve tutar belli ama yeni eklenen borç mu yoksa toplam borç mu olduğu anlaşılmayan ifade. Bu durumda tip "kayit" olur ve işlemin turu "borc_belirsiz" seçilir (tip "belirsiz" SEÇİLMEZ); ekleme mi toplam mı olduğunu sistem kullanıcıya düğmeyle soracak.
 
 "tutar": Türk lirası cinsinden sayı. "3 bin" = 3000, "2.500" = 2500, "2,5 bin" = 2500, "1.250,50" = 1250.5, "1,5 milyon" = 1500000, "750 lira" = 750. Mesajda tutar yoksa uydurma; tip "belirsiz" olsun.
-"firma": Kullanıcının verdiği kayıtlı firma listesinde aynı firmayı kastediyorsa listedeki adı AYNEN yaz (Türkçe ekleri at: "algidaya" → "Algida", "pınar'dan" → "Pınar"). Mesajda firma, satıcısının lakabıyla anılıyorsa ("kolacı" → Coca-Cola, "dondurmacı" → Algida gibi) ve listede açıkça uyan tek bir firma varsa listedeki adı yaz. Listede yoksa eksiz, düzgün yazılmış adını yaz. Firma adı uydurma.
+"firma": Kullanıcının verdiği kayıtlı firma listesinde aynı firmayı kastediyorsa listedeki adı AYNEN yaz (Türkçe ekleri at: "algidaya" → "Algida", "pınar'dan" → "Pınar"). Mesajda firma, satıcısının lakabıyla anılıyorsa ("kolacı" → Coca-Cola, "dondurmacı" → Algida gibi) ve listede açıkça uyan tek bir firma varsa listedeki adı yaz. Listede yoksa eksiz, düzgün yazılmış adını yaz. Firma adı uydurma. Firma adı sıradan bir Türkçe kelime de olabilir (Belli, Yıldız, Doğuş, Saray, Kardeşler gibi): mesaj bir toptancının gelişini, siparişini, teslimini, ödemesini ya da borcunu anlatıyor ve cümlede başka firma adı yoksa, bu işleri yapan özne (çoğu zaman ilk kelime) firma adıdır. "belli perşembe geliyor siparişi yazıyor cumartesi malı indirip ödemeyi alıyor" → firma "Belli"; böyle bir özne varken "hangi firma" diye sorma. Zaman ve bağlaç sözleri (yarın, bugün, tamam, o, bu, şu) firma adı değildir.
 "aciklama": yalnızca mesajda açıkça geçen ödeme şekli (havale, EFT, nakit, kart, çek, senet) ya da ürün/fatura ayrıntısı (ör. "dondurma", "kasım faturası"). İşlemin kendisini tekrar eden kelimeleri ("mal", "fatura geldi", "ödedik", "verdim", "borç yazdı", "toplam borç", "güncel bakiye", "ürün geldi") YAZMA. Ek bilgi yoksa boş metin.
 
 "sorgu" (yalnız tip "sorgu" iken anlamlı; diğer tiplerde firmalar boş dizi, tur "bakiye"):
@@ -30,14 +30,20 @@ export const SYSTEM_PROMPT = `Sen Yeşil Bahçe Manav'ın borç defteri asistan�
 - "teslim": malı sipariş gününden kaç gün sonra getirdiği: aynı gün / hemen → 0, ertesi gün → 1, iki gün sonra → 2. Mesajda yoksa null.
 - "odeme": ödemeyi ne zaman aldığı: sipariş yazılırken / peşin → "siparis"; malı bırakırken / teslimde → "teslim". Hepsi aynı gün oluyorsa ve mal o gün geliyorsa "teslim". Mesajda yoksa null.
 
-Bir mesajda birden çok işlem olabilir ("algidaya 3 bin ödedik, pınardan 2 bin mal aldık" → 2 işlem). Mesajda geçmeyen hiçbir bilgiyi ekleme.`;
+Önceki konuşma: kullanıcı mesajında "Önceki konuşma" bölümü varsa sen bu sohbette az önce bir soru sordun ya da bir bilginin eksik olduğunu söyledin; "Yeni mesaj" büyük olasılıkla onun cevabıdır. Cevaplar çoğu zaman kısadır: "Hangi firma için?" → "belli" ya da "Belli firması için"; "Ne kadar ödediniz?" → "3 bin"; "Malı aynı gün mü, ertesi gün mü getiriyor?" → "ertesi gün".
+- Durum "KAYDEDİLMEDİ" ise önceki mesajla yeni mesajı TEK bir mesaj gibi birlikte yorumla; önceki mesajdaki bütün bilgileri (firma, tutar, günler, teslim, ödeme) kullan.
+- Durum "yalnız eksik bilgi soruldu" ise yalnız sorulan eksik bilgiyi çıkar (düzen sorusunun cevabı → tip "takvim", islem "yalniz_akis"); zaten kaydedilmiş bilgileri tekrar yazma.
+- Yeni mesaj soruya cevap değilse (kendi başına tam bir borç/ödeme/takvim mesajıysa ya da başka bir konuysa) önceki konuşmayı yok say, yalnız yeni mesajı yorumla.
+"onceki_ile": yeni mesajı önceki konuşmayla birlikte yorumladıysan (yani mesaj soruya cevapsa) true; önceki konuşma yoksa ya da yok saydıysan false.
+
+Bir mesajda birden çok işlem olabilir ("algidaya 3 bin ödedik, pınardan 2 bin mal aldık" → 2 işlem). Mesajda (ve önceki konuşmada) geçmeyen hiçbir bilgiyi ekleme.`;
 
 export const GUNLER = ['pazartesi', 'sali', 'carsamba', 'persembe', 'cuma', 'cumartesi', 'pazar'];
 
 export const SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['tip', 'islemler', 'sorgu', 'takvim', 'soru'],
+  required: ['tip', 'islemler', 'sorgu', 'takvim', 'soru', 'onceki_ile'],
   properties: {
     tip: { type: 'string', enum: ['kayit', 'sorgu', 'takvim', 'belirsiz', 'ilgisiz'] },
     islemler: {
@@ -79,16 +85,26 @@ export const SCHEMA = {
       },
     },
     soru: { type: 'string' },
+    onceki_ile: { type: 'boolean' },
   },
 };
 
-export function buildUserPrompt(text, firmNames) {
-  return [
-    `Kayıtlı firmalar: ${firmNames.length ? firmNames.join(', ') : '(henüz kayıtlı firma yok)'}`,
-    '',
-    'Mesaj:',
-    text,
-  ].join('\n');
+// onceki: botun az önce sorduğu soru { mesaj: kullanıcının önceki mesajı ('' olabilir), soru, islendi: önceki bilgiler kaydedildi mi }
+export function buildUserPrompt(text, firmNames, onceki = null) {
+  const lines = [`Kayıtlı firmalar: ${firmNames.length ? firmNames.join(', ') : '(henüz kayıtlı firma yok)'}`, ''];
+  if (onceki) {
+    lines.push('Önceki konuşma:');
+    if (onceki.mesaj) lines.push(`Kullanıcının önceki mesajı: ${onceki.mesaj}`);
+    lines.push(`Senin sorun: ${onceki.soru}`);
+    lines.push(onceki.islendi
+      ? 'Durum: önceki bilgiler kaydedildi; yalnız eksik bilgi soruldu.'
+      : 'Durum: önceki mesaj eksik olduğu için KAYDEDİLMEDİ.');
+    lines.push('', 'Yeni mesaj:');
+  } else {
+    lines.push('Mesaj:');
+  }
+  lines.push(text);
+  return lines.join('\n');
 }
 
 export function createAi({ apiKey, model, reasoning, priceInPer1M, priceOutPer1M, fetchImpl = fetch, sleep = defaultSleep }) {
@@ -117,12 +133,12 @@ export function createAi({ apiKey, model, reasoning, priceInPer1M, priceOutPer1M
 
   return {
     model,
-    async parse(text, firmNames) {
+    async parse(text, firmNames, onceki = null) {
       const body = {
         model,
         input: [
           { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: buildUserPrompt(text, firmNames) },
+          { role: 'user', content: buildUserPrompt(text, firmNames, onceki) },
         ],
         text: { format: { type: 'json_schema', name: 'borc_mesaji', strict: true, schema: SCHEMA } },
         max_output_tokens: 4000,
@@ -190,6 +206,7 @@ export function validate(r) {
         odeme: ['siparis', 'teslim'].includes(t.odeme) ? t.odeme : null,
       })),
     soru: String(r.soru || '').trim(),
+    onceki_ile: r.onceki_ile === true,
   };
 }
 

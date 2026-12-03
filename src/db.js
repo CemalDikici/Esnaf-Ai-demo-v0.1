@@ -120,6 +120,28 @@ export function openDb(file, { now = () => new Date() } = {}) {
     db.exec('PRAGMA user_version = 4');
     db.exec('COMMIT');
   }
+  if (ver < 5) {
+    db.exec('BEGIN');
+    // Botun sorduğu ve cevap beklediği sorular ("Hangi firma için not alayım?", eksik düzen sorusu...).
+    // Cevap mesajı ön süzgece takılmadan bu bağlamla birlikte yapay zekâya gider.
+    db.exec(`CREATE TABLE sorular (
+      id INTEGER PRIMARY KEY,
+      uid TEXT NOT NULL UNIQUE,
+      chat_id INTEGER NOT NULL,
+      user_id INTEGER,            -- soru kime soruldu; NULL = gruba (sabah mesajı)
+      message_id INTEGER,         -- soruya yol açan kullanıcı mesajı
+      bot_message_id INTEGER,     -- botun soru mesajı (Telegram'da "yanıtla" ile eşleşir)
+      mesaj TEXT NOT NULL,        -- kullanıcının önceki mesajı ('' = yok)
+      soru TEXT NOT NULL,
+      islendi INTEGER NOT NULL DEFAULT 0, -- 1 = önceki bilgiler kaydedildi, yalnız eksik parça soruldu
+      created_at TEXT NOT NULL,
+      kapandi_at TEXT,
+      cevap_message_id INTEGER
+    )`);
+    db.exec('CREATE INDEX sorular_sohbet ON sorular (chat_id, id)');
+    db.exec('PRAGMA user_version = 5');
+    db.exec('COMMIT');
+  }
   return wrap(db, now);
 }
 
@@ -276,6 +298,32 @@ function wrap(db, now) {
     resolvePending(id, resolution, by, entryNo) {
       return q('UPDATE pending SET resolved_at = ?, resolution = ?, resolved_by = ?, entry_no = ? WHERE id = ? AND resolved_at IS NULL')
         .run(iso(), resolution, by ?? null, entryNo ?? null, id).changes;
+    },
+
+    // --- botun cevap beklediği sorular
+    addQuestion(s) {
+      // Aynı kişiye (ya da gruba) sorulmuş eski açık soru kapanır; geçerli olan en yenisidir.
+      q('UPDATE sorular SET kapandi_at = ? WHERE chat_id = ? AND user_id IS ? AND kapandi_at IS NULL').run(iso(), s.chatId, s.userId ?? null);
+      const uid = randomUUID();
+      const r = q(`INSERT INTO sorular (uid, chat_id, user_id, message_id, bot_message_id, mesaj, soru, islendi, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(uid, s.chatId, s.userId ?? null, s.messageId ?? null, s.botMessageId ?? null, String(s.mesaj ?? ''), String(s.soru),
+          s.islendi ? 1 : 0, iso());
+      return { id: Number(r.lastInsertRowid), uid };
+    },
+    // Önce Telegram'da "yanıtla" ile cevaplanan soru; yoksa bu kişiye sorulmuş, sonra gruba sorulmuş son açık soru.
+    openQuestion(chatId, { replyTo = null, replySince, userId = null, userSince, chatSince }) {
+      if (replyTo != null) {
+        const r = q('SELECT * FROM sorular WHERE chat_id = ? AND bot_message_id = ? AND kapandi_at IS NULL AND created_at >= ?')
+          .get(chatId, replyTo, replySince);
+        if (r) return r;
+      }
+      return q(`SELECT * FROM sorular WHERE chat_id = ? AND kapandi_at IS NULL
+                  AND ((user_id = ? AND created_at >= ?) OR (user_id IS NULL AND created_at >= ?))
+                ORDER BY (user_id IS NULL), id DESC LIMIT 1`).get(chatId, userId, userSince, chatSince);
+    },
+    closeQuestion(id, answerMessageId) {
+      q('UPDATE sorular SET kapandi_at = ?, cevap_message_id = ? WHERE id = ? AND kapandi_at IS NULL').run(iso(), answerMessageId ?? null, id);
     },
 
     // --- işlenen mesajlar
