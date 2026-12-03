@@ -62,6 +62,8 @@ yalnız eksik parça sorulur. Bot 08.00'de kapalıysa 2 saat içinde telafi eder
   3 saat içindeki mesajı ve soruya Telegram'da "Yanıtla" ile yazılan mesaj (24 saat) ön süzgece takılmadan soruyla
   birlikte yapay zekâya gider. Yapay zekâ mesajın cevap olduğunu söylerse (`onceki_ile`) ya da soruyu soran başka bir
   işe geçerse soru kapanır. Kayıtta önceki mesaj ile cevap birlikte saklanır.
+- Botun cevabı Telegram'a gidemezse (bağlantı kopması, Telegram 5xx/429) 1 sn ve 3 sn arayla 2 kez yeniden denenir;
+  cevabı görmeyen kişi mesajı tekrar yazıp ödemeyi ikinci kez kaydettirmesin. Hata kaydında asıl ağ nedeni de yazılır.
 
 ## Kod
 | Dosya | Görev |
@@ -80,7 +82,7 @@ Her çağrı `ai_log` tablosuna token, maliyet, mesaj metni ve sonuçla yazılı
 
 ## Test
 ```
-npm test                 # 45 test, ağ gerektirmez (sahte Telegram + sahte yapay zekâ)
+npm test                 # 47 test, ağ gerektirmez (sahte Telegram + sahte yapay zekâ)
 ```
 İstem değişince gerçek modelle deneme (ücretli, ~0,11 $): `eval/istem-denemesi.mjs` + `eval/vakalar.json`
 (68 örnek mesaj; `beklenen` birebir doğru cevap, `kabul` zararsız sayılan diğerleri, `onceki` botun sorusuna

@@ -4,7 +4,7 @@ import { norm, matchFirm, displayName } from '../src/text.js';
 import { toKurus, formatTL } from '../src/money.js';
 import { computeBalance } from '../src/db.js';
 import { parseCommand } from '../src/bot.js';
-import { splitText } from '../src/telegram.js';
+import { splitText, createTelegram } from '../src/telegram.js';
 import { validate, createAi, buildUserPrompt } from '../src/ai.js';
 
 test('norm: Türkçe harfler ve işaretler', () => {
@@ -75,6 +75,53 @@ test('splitText uzun mesajı böler', () => {
   assert.ok(parts.length > 1);
   assert.ok(parts.every((p) => p.length <= 4000));
   assert.equal(parts.join('\n'), long);
+});
+
+// Sahte fetch: sırayla verilen cevapları döndürür; Error ise fırlatır (ağ hatası).
+function sahteFetch(cevaplar) {
+  const istekler = [];
+  const fetchImpl = async (url, opts) => {
+    istekler.push({ url, body: JSON.parse(opts.body) });
+    const c = cevaplar[Math.min(istekler.length - 1, cevaplar.length - 1)];
+    if (c instanceof Error) throw c;
+    return { status: c.status ?? 200, json: async () => { if (c.json === undefined) throw new SyntaxError('HTML'); return c.json; } };
+  };
+  return { fetchImpl, istekler };
+}
+const agHatasi = (code) => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('x'), { code }) });
+const TOKEN = '123456:GIZLI-token';
+
+test('telegram: cevap mesajı ağ hatası ve 5xx sonrası yeniden denenir', async () => {
+  const { fetchImpl, istekler } = sahteFetch([
+    agHatasi('UND_ERR_SOCKET'),
+    { status: 502, json: undefined },
+    { json: { ok: true, result: { message_id: 77 } } },
+  ]);
+  const tg = createTelegram(TOKEN, { fetchImpl, retryDelaysMs: [0, 0] });
+  const sent = await tg.send(-100, 'Kaydettim', { replyTo: 5 });
+  assert.equal(sent.message_id, 77);
+  assert.equal(istekler.length, 3);
+  assert.ok(istekler.every((i) => i.body.reply_parameters.message_id === 5 && i.body.text === 'Kaydettim'));
+});
+
+test('telegram: kalıcı hata yeniden denenmez, deneme hakkı bitince hata nedeniyle birlikte fırlatılır, token görünmez', async () => {
+  const kotu = sahteFetch([{ status: 400, json: { ok: false, error_code: 400, description: 'Bad Request: chat not found' } }]);
+  const tg1 = createTelegram(TOKEN, { fetchImpl: kotu.fetchImpl, retryDelaysMs: [0, 0] });
+  await assert.rejects(tg1.send(-100, 'x'), /400 Bad Request: chat not found/);
+  assert.equal(kotu.istekler.length, 1);
+
+  const kopuk = sahteFetch([Object.assign(new TypeError('fetch failed'), { cause: new Error(`connect to /bot${TOKEN}/sendMessage refused`) })]);
+  const tg2 = createTelegram(TOKEN, { fetchImpl: kopuk.fetchImpl, retryDelaysMs: [0, 0] });
+  const hata = await tg2.send(-100, 'x').catch((e) => e);
+  assert.equal(kopuk.istekler.length, 3); // ilk deneme + 2 yeniden deneme
+  assert.match(hata.message, /^Telegram sendMessage: bağlantı hatası \(TypeError: connect to \/bot\*\*\*\/sendMessage refused\)$/);
+  assert.ok(!hata.message.includes('GIZLI'));
+
+  // getUpdates (call, retry kapalı) ilk hatada döner; ana döngü kendisi bekleyip yeniden dener.
+  const uzun = sahteFetch([agHatasi('ECONNRESET')]);
+  const tg3 = createTelegram(TOKEN, { fetchImpl: uzun.fetchImpl, retryDelaysMs: [0, 0] });
+  await assert.rejects(tg3.call('getUpdates', { offset: 1 }), /bağlantı hatası \(TypeError: ECONNRESET\)/);
+  assert.equal(uzun.istekler.length, 1);
 });
 
 test('validate: bozuk cevabı reddeder, eksikleri tamamlar', () => {
