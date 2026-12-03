@@ -248,7 +248,10 @@
   },
   {
    "mesaj": "pınar yarın gelecek 3000 hazırlayın",
-   "beklenen": "belirsiz"
+   "beklenen": "belirsiz",
+   "kabul": [
+    "borc_belirsiz Pınar 3000"
+   ]
   }
  ]
 }
