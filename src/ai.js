@@ -6,7 +6,8 @@ export const SYSTEM_PROMPT = `Sen Yeşil Bahçe Manav'ın borç defteri asistan�
 - "kayit": mesaj bir veya daha fazla borç/ödeme bilgisi veriyor.
 - "sorgu": mesaj borç durumunu soruyor ("algidaya ne kadar borcumuz var", "toplam borç ne", "kime ne kadar borcumuz var", "pınar hareketleri", "algidaya son ne ödedik").
 - "belirsiz": mesaj borç/ödeme ile ilgili ama firma ya da tutar eksik/anlaşılmıyor. "soru" alanına kısa, samimi bir Türkçe soru yaz. Firma ve tutar belli olup yalnız "yeni borç mu toplam mı" belirsizse bu tipi değil, "kayit" + "borc_belirsiz" kullan.
-- "ilgisiz": borç/ödeme ile ilgisi olmayan sohbet, selamlaşma, başka konu.
+- "takvim": mesaj bir toptancının dükkana hangi günler geldiğini söylüyor ("Algida her salı ve cuma gelir", "pınar perşembeleri uğrar", "eti cumartesi de gelir", "coca cola artık gelmiyor").
+- "ilgisiz": borç/ödeme ya da toptancı günleriyle ilgisi olmayan sohbet, selamlaşma, başka konu. Tek seferlik haberler ("Algida bugün gelmedi", "pınar yarın gelecek") de ilgisizdir.
 
 "islemler" (yalnız tip "kayit" iken dolu, diğer tiplerde boş dizi) her öğe için "tur":
 - "odeme": firmaya para ödendi / verildi / havale-EFT yapıldı / çek-senet verildi. Borcu AZALTIR.
@@ -22,14 +23,21 @@ export const SYSTEM_PROMPT = `Sen Yeşil Bahçe Manav'ın borç defteri asistan�
 - "firmalar": sorulan firmaların kayıtlı listedeki adları. Tüm firmalar / toplam soruluyorsa boş dizi.
 - "tur": borç miktarı soruluyorsa "bakiye", geçmiş hareketler/son ödemeler soruluyorsa "hareketler".
 
+"takvim" (yalnız tip "takvim" iken dolu, diğer tiplerde boş dizi) her öğe:
+- "firma": islemlerdeki firma kuralıyla aynı.
+- "gunler": geliş günleri (pazartesi, sali, carsamba, persembe, cuma, cumartesi, pazar). "her gün" → yedi gün; "hafta içi" → pazartesi-cuma.
+- "islem": "ayarla" (firmanın günleri tam olarak bunlar olur; "her salı ve cuma gelir"), "ekle" (mevcut günlere eklenir; "cumartesi de gelir"), "kaldir" (artık gelmiyor / takvimden çıkar; gunler boş dizi).
+
 Bir mesajda birden çok işlem olabilir ("algidaya 3 bin ödedik, pınardan 2 bin mal aldık" → 2 işlem). Mesajda geçmeyen hiçbir bilgiyi ekleme.`;
+
+export const GUNLER = ['pazartesi', 'sali', 'carsamba', 'persembe', 'cuma', 'cumartesi', 'pazar'];
 
 export const SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['tip', 'islemler', 'sorgu', 'soru'],
+  required: ['tip', 'islemler', 'sorgu', 'takvim', 'soru'],
   properties: {
-    tip: { type: 'string', enum: ['kayit', 'sorgu', 'belirsiz', 'ilgisiz'] },
+    tip: { type: 'string', enum: ['kayit', 'sorgu', 'takvim', 'belirsiz', 'ilgisiz'] },
     islemler: {
       type: 'array',
       items: {
@@ -51,6 +59,19 @@ export const SCHEMA = {
       properties: {
         firmalar: { type: 'array', items: { type: 'string' } },
         tur: { type: 'string', enum: ['bakiye', 'hareketler'] },
+      },
+    },
+    takvim: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['firma', 'gunler', 'islem'],
+        properties: {
+          firma: { type: 'string' },
+          gunler: { type: 'array', items: { type: 'string', enum: GUNLER } },
+          islem: { type: 'string', enum: ['ayarla', 'ekle', 'kaldir'] },
+        },
       },
     },
     soru: { type: 'string' },
@@ -138,7 +159,7 @@ const sadelestir = (s) => String(s || '').toLocaleLowerCase('tr-TR')
 
 // Şema zaten zorlanıyor; yine de koda güvenli veri girsin.
 export function validate(r) {
-  const tips = ['kayit', 'sorgu', 'belirsiz', 'ilgisiz'];
+  const tips = ['kayit', 'sorgu', 'takvim', 'belirsiz', 'ilgisiz'];
   if (!r || !tips.includes(r.tip)) throw new Error('Geçersiz yapay zekâ cevabı');
   const islemler = Array.isArray(r.islemler) ? r.islemler : [];
   return {
@@ -155,6 +176,13 @@ export function validate(r) {
       firmalar: Array.isArray(r.sorgu?.firmalar) ? r.sorgu.firmalar.map(String).filter(Boolean) : [],
       tur: r.sorgu?.tur === 'hareketler' ? 'hareketler' : 'bakiye',
     },
+    takvim: (Array.isArray(r.takvim) ? r.takvim : [])
+      .filter((t) => t && typeof t === 'object' && ['ayarla', 'ekle', 'kaldir'].includes(t.islem))
+      .map((t) => ({
+        firma: String(t.firma || '').trim(),
+        gunler: [...new Set((Array.isArray(t.gunler) ? t.gunler : []).map((g) => GUNLER.indexOf(g) + 1).filter((n) => n > 0))].sort(),
+        islem: t.islem,
+      })),
     soru: String(r.soru || '').trim(),
   };
 }

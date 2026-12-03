@@ -31,7 +31,7 @@ function fakeAi() {
 }
 const kayit = (...islemler) => ({ tip: 'kayit', islemler, sorgu: { firmalar: [], tur: 'bakiye' }, soru: '' });
 const op = (tur, firma, tutar, aciklama = '') => ({ tur, firma, tutar, aciklama });
-const sorgu = (firmalar, tur = 'bakiye') => ({ tip: 'sorgu', islemler: [], sorgu: { firmalar, tur }, soru: '' });
+const sorgu = (firmalar, tur = 'bakiye') => ({ tip: 'sorgu', islemler: [], sorgu: { firmalar, tur }, takvim: [], soru: '' });
 
 function msg(text, from = CEMAL, chat = CHAT) {
   return { message: { message_id: ++msgId, chat: { id: chat, type: 'supergroup' }, from, text } };
@@ -257,4 +257,71 @@ test('kayıtlı mesaj düzenlenince uyarır', async () => {
 test('bot başka bir gruba eklenince numarasını söyler', async () => {
   await bot.handleUpdate({ my_chat_member: { chat: { id: OTHER, title: 'X' }, new_chat_member: { status: 'member' } } });
   assert.match(last(), /-2002/);
+});
+
+// ---------------------------------------------------------------- geliş günleri ve sabah mesajı
+const takvim = (...items) => ({ tip: 'takvim', islemler: [], sorgu: { firmalar: [], tur: 'bakiye' }, takvim: items, soru: '' });
+
+test('takvim mesajı: ayarla, ekle, kaldır; /gunler listeler', async () => {
+  aiQueue.push(kayit(op('alim', 'Algida', 9000)));
+  await bot.handleUpdate(msg('algida 9000 mal'));
+  aiQueue.push(takvim({ firma: 'Algida', gunler: [2, 5], islem: 'ayarla' }, { firma: 'Pınar', gunler: [4], islem: 'ayarla' }));
+  await bot.handleUpdate(msg('algida her salı ve cuma gelir, pınar perşembe'));
+  assert.equal(last(), '📅 Algida: Salı, Cuma\n📅 Pınar 🆕: Perşembe');
+  aiQueue.push(takvim({ firma: 'Pınar', gunler: [6], islem: 'ekle' }));
+  await bot.handleUpdate(msg('pınar cumartesi de gelir'));
+  assert.equal(last(), '📅 Pınar: Perşembe, Cumartesi');
+  await bot.handleUpdate(msg('/gunler'));
+  assert.equal(last(), '📅 Toptancıların geliş günleri:\n• Salı: Algida\n• Perşembe: Pınar\n• Cuma: Algida\n• Cumartesi: Pınar');
+  aiQueue.push(takvim({ firma: 'Pınar', gunler: [], islem: 'kaldir' }));
+  await bot.handleUpdate(msg('pınar artık gelmiyor'));
+  assert.equal(last(), '📅 Pınar: artık sabah listesinde yok');
+  aiQueue.push(takvim({ firma: 'Eti', gunler: [], islem: 'ayarla' }));
+  await bot.handleUpdate(msg('eti gelir'));
+  assert.match(last(), /Eti: hangi günler geldiği anlaşılmadı/);
+});
+
+test('/gun komutu yapay zekâsız çalışır', async () => {
+  await bot.handleUpdate(msg('/gun Coca Cola salı cumaları'));
+  assert.equal(last(), '📅 Coca Cola 🆕: Salı, Cuma');
+  await bot.handleUpdate(msg('/gun coca cola hafta içi'));
+  assert.equal(last(), '📅 Coca Cola: Pazartesi, Salı, Çarşamba, Perşembe, Cuma');
+  await bot.handleUpdate(msg('/gun coca cola her gün'));
+  assert.match(last(), /Pazartesi, Salı, Çarşamba, Perşembe, Cuma, Cumartesi, Pazar/);
+  await bot.handleUpdate(msg('/gun Coca Cola yok'));
+  assert.equal(last(), '📅 Coca Cola: artık sabah listesinde yok');
+  await bot.handleUpdate(msg('/gun Algida'));
+  assert.match(last(), /Kullanım/);
+  assert.equal(aiCalls.length, 0);
+});
+
+test('sabah mesajı: bugün gelenler + borçları + genel özet', async () => {
+  aiQueue.push(kayit(op('alim', 'Algida', 9000), op('alim', 'Pınar', 2500), op('alim', 'Eti', 400)));
+  await bot.handleUpdate(msg('ilk 9000 2500 400'));
+  await bot.handleUpdate(msg('/gun Algida salı cuma'));
+  await bot.handleUpdate(msg('/gun Pınar salı'));
+  await bot.handleUpdate(msg('/gun Eti pazartesi'));
+  // 8 Aralık 2026 Salı, 08.00 İstanbul = 05.00 UTC
+  const t = bot.morningText(new Date('2026-12-08T05:00:00Z'));
+  assert.match(t, /^☀️ Günaydın! 8 Aralık Salı\n/);
+  assert.match(t, /🚚 Bugün gelmesi beklenen toptancılar:\n• Algida — borç 9\.000 TL\n• Pınar — borç 2\.500 TL\nBugün gelenlere toplam borç: 11\.500 TL/);
+  assert.match(t, /📒 Güncel borçlar:\n• Algida: 9\.000 TL\n• Pınar: 2\.500 TL\n• Eti: 400 TL\n\nToplam borç: 11\.900 TL/);
+  // Çarşamba: kimse yok
+  assert.match(bot.morningText(new Date('2026-12-09T05:00:00Z')), /Bugün için kayıtlı toptancı yok\./);
+  // İstanbul gece yarısı sınırı: 7 Aralık 22.30 UTC = 8 Aralık 01.30 İstanbul (Salı)
+  assert.match(bot.morningText(new Date('2026-12-07T22:30:00Z')), /Salı/);
+});
+
+test('sabah mesajı: hiç gün girilmemişse nasıl girileceğini söyler', async () => {
+  const t = bot.morningText(new Date('2026-12-08T05:00:00Z'));
+  assert.match(t, /Henüz toptancı günü girilmedi/);
+  assert.match(t, /Henüz hiç borç kaydı yok/);
+});
+
+test('birleştirmede geliş günleri de taşınır', async () => {
+  await bot.handleUpdate(msg('/gun Algda salı'));
+  await bot.handleUpdate(msg('/gun Algida cuma'));
+  await bot.handleUpdate(msg('/birlestir Algda > Algida'));
+  await bot.handleUpdate(msg('/gunler'));
+  assert.equal(last(), '📅 Toptancıların geliş günleri:\n• Salı: Algida\n• Cuma: Algida');
 });

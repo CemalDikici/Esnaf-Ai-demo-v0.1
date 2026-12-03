@@ -35,6 +35,7 @@ async function main() {
 
   const backupTimer = setInterval(() => dailyBackup(db, cfg), 10 * 60 * 1000);
   dailyBackup(db, cfg);
+  const morningTimer = setInterval(() => morning(db, tg, bot, cfg), 30 * 1000);
 
   let offset = Number(db.kvGet('telegram_offset') || 0);
   while (!stopping) {
@@ -66,16 +67,48 @@ async function main() {
     }
   }
   clearInterval(backupTimer);
+  clearInterval(morningTimer);
   db.close();
   log('durdu');
+}
+
+function istanbulNow() {
+  return Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Istanbul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date()).map((p) => [p.type, p.value]));
+}
+
+// Her gün MORNING_HOUR'da (İstanbul) yetkili gruplara sabah mesajı; bot o saatte kapalıysa 2 saat içinde telafi eder.
+let morningBusy = false;
+async function morning(db, tg, bot, cfg) {
+  if (cfg.morningHour == null || morningBusy || !cfg.allowedChatIds.length) return;
+  const t = istanbulNow();
+  const hour = Number(t.hour);
+  if (hour < cfg.morningHour || hour >= cfg.morningHour + 2) return; // 2 saatten geç kalınırsa o gün atlanır
+  const day = `${t.year}-${t.month}-${t.day}`;
+  if (db.kvGet('sabah_mesaji') === day) return;
+  morningBusy = true;
+  try {
+    const text = bot.morningText(new Date());
+    for (const chatId of cfg.allowedChatIds) {
+      const key = `sabah_mesaji_${chatId}`;
+      if (db.kvGet(key) === day) continue;
+      await tg.send(chatId, text);
+      db.kvSet(key, day);
+    }
+    db.kvSet('sabah_mesaji', day);
+    log('sabah_mesaji_gonderildi', { gun: day });
+  } catch (e) {
+    log('sabah_mesaji_hatasi', { hata: e.message });
+  } finally {
+    morningBusy = false;
+  }
 }
 
 // İstanbul saatiyle her gün BACKUP_HOUR'dan sonra bir kez yedek alır; en yeni BACKUP_KEEP tanesini tutar.
 function dailyBackup(db, cfg) {
   try {
-    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Europe/Istanbul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
-    }).formatToParts(new Date()).map((p) => [p.type, p.value]));
+    const parts = istanbulNow();
     if (Number(parts.hour) < cfg.backupHour) return;
     const day = `${parts.year}-${parts.month}-${parts.day}`;
     if (db.kvGet('son_yedek') === day) return;

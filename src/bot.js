@@ -4,7 +4,17 @@ import { matchFirm, displayName, norm } from './text.js';
 import { toKurus, formatTL, MAX_TL } from './money.js';
 
 // Yapay zekâya yalnız borç/ödeme ile ilgili olabilecek mesajlar gider (gereksiz maliyet olmasın).
-const RELEVANT = /\d|bor[çc]|[öo]de|kaç|kac|ne kadar|toplam|kalan|hesap|\bbin\b|milyon|fatura|havale|eft|\bçek\b|senet|bakiye|hareket|mal ald|alacak/i;
+const RELEVANT = /\d|bor[çc]|[öo]de|kaç|kac|ne kadar|toplam|kalan|hesap|\bbin\b|milyon|fatura|havale|eft|\bçek\b|senet|bakiye|hareket|mal ald|alacak|pazartesi|sal[ıi]|[çc]ar[şs]amba|per[şs]embe|cuma|pazar|her g[üu]n|hafta i[çc]i|gelir\b|gelmiyor|u[ğg]rar/i;
+
+export const GUN_ADLARI = ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar'];
+const GUN_NORM = ['pazartesi', 'sali', 'carsamba', 'persembe', 'cuma', 'cumartesi', 'pazar'];
+const daysText = (days) => days.length ? days.map((d) => GUN_ADLARI[d - 1]).join(', ') : 'gün yok';
+
+// İstanbul saatine göre haftanın günü: 1 = Pazartesi ... 7 = Pazar
+export function istanbulWeekday(date) {
+  const w = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Istanbul', weekday: 'short' }).format(date);
+  return { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 }[w];
+}
 
 const DATE_FMT = new Intl.DateTimeFormat('tr-TR', {
   timeZone: 'Europe/Istanbul', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
@@ -20,6 +30,9 @@ Gruba normal yazmanız yeterli, örnekler:
 • "Algida'ya 5000 borç var"  (eklensin mi, toplam mı diye düğmeyle sorarım)
 • "Algida'ya ne kadar borcumuz var?" / "Toplam borç ne kadar?"
 • "Algida hareketleri"
+• "Algida her salı ve cuma gelir" / "Eti cumartesi de gelir" / "Coca-Cola artık gelmiyor"
+
+Her sabah 08.00'de bugün gelecek toptancıları ve güncel borçları gruba yazarım.
 
 Komutlar:
 /ozet — bütün firmalar ve toplam borç
@@ -28,6 +41,9 @@ Komutlar:
 /sil 12 — 12 numaralı kaydı siler
 /adlandir Eski ad > Yeni ad — firma adını düzeltir
 /birlestir Yanlış ad > Doğru ad — aynı firmanın iki kaydını birleştirir
+/gunler — toptancıların geliş günleri
+/gun Algida salı cuma — geliş günlerini ayarlar (/gun Algida yok → siler)
+/sabah — sabah mesajını şimdi gösterir
 /maliyet — bu ayki yapay zekâ maliyeti
 /yardim — bu mesaj
 
@@ -104,6 +120,10 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
     }
     if (parsed.tip === 'sorgu') {
       await reply(msg, answerQuery(parsed.sorgu));
+      return;
+    }
+    if (parsed.tip === 'takvim') {
+      await reply(msg, applySchedule(msg, parsed.takvim));
       return;
     }
     await record(msg, text, parsed.islemler);
@@ -185,6 +205,68 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
     }
   }
 
+  // ---------------------------------------------------------------- geliş günleri
+  function applySchedule(msg, items) {
+    const user = userName(msg.from);
+    const lines = [];
+    db.tx(() => {
+      for (const t of items) {
+        if (!t.firma) continue;
+        if (t.islem !== 'kaldir' && !t.gunler.length) {
+          lines.push(`⚠️ ${t.firma}: hangi günler geldiği anlaşılmadı.`);
+          continue;
+        }
+        let firm = matchFirm(t.firma, db.firms());
+        let isNew = false;
+        if (!firm) {
+          if (t.islem === 'kaldir') { lines.push(`"${t.firma}" adında kayıtlı firma yok.`); continue; }
+          firm = db.createFirm(displayName(t.firma), user);
+          isNew = true;
+          db.audit('firma_olusturuldu', user, { firma: firm.name, uid: firm.uid });
+        }
+        const eski = db.daysOf(firm.id);
+        const yeni = t.islem === 'kaldir' ? [] : t.islem === 'ekle' ? [...new Set([...eski, ...t.gunler])].sort() : t.gunler;
+        db.setDays(firm.id, yeni);
+        db.audit('gunler_degisti', user, { firmaUid: firm.uid, eski, yeni });
+        lines.push(yeni.length ? `📅 ${firm.name}${isNew ? ' 🆕' : ''}: ${daysText(yeni)}` : `📅 ${firm.name}: artık sabah listesinde yok`);
+      }
+    });
+    return lines.length ? lines.join('\n') : '🤔 Hangi toptancının hangi gün geldiğini anlayamadım. Örnek: "Algida her salı ve cuma gelir"';
+  }
+
+  function scheduleText() {
+    const sch = db.schedule();
+    if (!sch.length) return 'Henüz toptancı günü girilmedi. Örnek: "Algida her salı ve cuma gelir" yazın.';
+    const lines = ['📅 Toptancıların geliş günleri:'];
+    for (let d = 1; d <= 7; d++) {
+      const names = sch.filter((f) => f.days.includes(d)).map((f) => f.name);
+      if (names.length) lines.push(`• ${GUN_ADLARI[d - 1]}: ${names.join(', ')}`);
+    }
+    return lines.join('\n');
+  }
+
+  function morningText(date = now()) {
+    const wd = istanbulWeekday(date);
+    const title = new Intl.DateTimeFormat('tr-TR', { timeZone: 'Europe/Istanbul', day: 'numeric', month: 'long', weekday: 'long' }).format(date);
+    const lines = [`☀️ Günaydın! ${title}`, '', '🚚 Bugün gelmesi beklenen toptancılar:'];
+    const today = db.firmsOnWeekday(wd);
+    if (today.length) {
+      let sum = 0;
+      for (const f of today) {
+        const b = db.balanceOf(f.id);
+        if (b > 0) sum += b;
+        lines.push(`• ${f.name} — ${balanceWords(b)}`);
+      }
+      if (today.length > 1) lines.push(`Bugün gelenlere toplam borç: ${formatTL(sum)}`);
+    } else if (!db.schedule().length) {
+      lines.push('Henüz toptancı günü girilmedi. Örnek: "Algida her salı ve cuma gelir" yazın.');
+    } else {
+      lines.push('Bugün için kayıtlı toptancı yok.');
+    }
+    lines.push('', ...summaryLines('📒 Güncel borçlar:'));
+    return lines.join('\n');
+  }
+
   // ---------------------------------------------------------------- sorgu
   function answerQuery({ firmalar, tur }) {
     if (!firmalar.length) return summaryText();
@@ -202,19 +284,23 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
   }
 
   function summaryText() {
+    return summaryLines(`📒 Borç durumu (${fmtDate(now().toISOString())})`).join('\n');
+  }
+
+  function summaryLines(header) {
     const all = db.balances().filter((f) => f.hasEntries);
-    if (!all.length) return 'Henüz hiç kayıt yok.';
+    if (!all.length) return [header, 'Henüz hiç borç kaydı yok.'];
     const debts = all.filter((f) => f.balance > 0).sort((a, b) => b.balance - a.balance);
     const credits = all.filter((f) => f.balance < 0);
     const zero = all.filter((f) => f.balance === 0);
     const total = debts.reduce((s, f) => s + f.balance, 0);
-    const lines = [`📒 Borç durumu (${fmtDate(now().toISOString())})`];
+    const lines = [header];
     for (const f of debts) lines.push(`• ${f.name}: ${formatTL(f.balance)}`);
     if (!debts.length) lines.push('Hiçbir firmaya borç yok ✅');
     lines.push('', `Toplam borç: ${formatTL(total)}`);
     if (credits.length) lines.push(`Fazla ödenen (alacaklıyız): ${credits.map((f) => `${f.name} ${formatTL(-f.balance)}`).join(', ')}`);
     if (zero.length) lines.push(`Borcu olmayan: ${zero.map((f) => f.name).join(', ')}`);
-    return lines.join('\n');
+    return lines;
   }
 
   function historyText(f, limit = 10) {
@@ -306,6 +392,34 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
         });
         return reply(msg, `🔗 "${from.name}" kayıtları "${to.name}" altına taşındı.\n${to.name}: ${balanceWords(db.balanceOf(to.id))}`);
       }
+      case 'gunler':
+        return reply(msg, scheduleText());
+      case 'sabah':
+        return reply(msg, morningText());
+      case 'gun': {
+        const words = args.split(/\s+/).filter(Boolean);
+        const days = [];
+        let clear = false;
+        while (words.length) {
+          const two = words.length >= 2 ? norm(words.slice(-2).join('')) : '';
+          if (two === 'haftaici' || two === 'hergun') {
+            days.unshift(...(two === 'hergun' ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5]));
+            words.splice(-2);
+            continue;
+          }
+          const w = norm(words[words.length - 1]);
+          const i = GUN_NORM.indexOf(w.replace(/(leri|lari|ları|leri)$/, ''));
+          if (i >= 0) days.unshift(i + 1);
+          else if (w === 'hergun') days.unshift(1, 2, 3, 4, 5, 6, 7);
+          else if (w === 'haftaici') days.unshift(1, 2, 3, 4, 5);
+          else if (w === 'yok' || w === 'sil') clear = true;
+          else break;
+          words.pop();
+        }
+        const name = words.join(' ');
+        if (!name || (!days.length && !clear)) return reply(msg, 'Kullanım: /gun Algida salı cuma  (silmek için: /gun Algida yok)');
+        return reply(msg, applySchedule(msg, [{ firma: name, gunler: [...new Set(days)].sort(), islem: clear ? 'kaldir' : 'ayarla' }]));
+      }
       case 'maliyet': {
         const d = now();
         const monthStart = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)).toISOString();
@@ -373,6 +487,7 @@ export function createBot({ db, tg, ai, cfg, log = () => {}, now = () => new Dat
 
   return {
     handleUpdate,
+    morningText,
     setUsername(u) { username = u; },
   };
 }

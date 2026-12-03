@@ -96,6 +96,16 @@ export function openDb(file, { now = () => new Date() } = {}) {
     db.exec('PRAGMA user_version = 1');
     db.exec('COMMIT');
   }
+  if (ver < 2) {
+    db.exec('BEGIN');
+    db.exec(`CREATE TABLE firm_days (
+      firm_id INTEGER NOT NULL REFERENCES firms(id),
+      weekday INTEGER NOT NULL CHECK (weekday BETWEEN 1 AND 7), -- 1 = Pazartesi ... 7 = Pazar
+      PRIMARY KEY (firm_id, weekday)
+    )`);
+    db.exec('PRAGMA user_version = 2');
+    db.exec('COMMIT');
+  }
   return wrap(db, now);
 }
 
@@ -139,6 +149,8 @@ function wrap(db, now) {
     },
     // from firmasının tüm hareketlerini to'ya taşır, from'u siler.
     mergeFirms(fromId, toId) {
+      q('INSERT OR IGNORE INTO firm_days (firm_id, weekday) SELECT ?, weekday FROM firm_days WHERE firm_id = ?').run(toId, fromId);
+      q('DELETE FROM firm_days WHERE firm_id = ?').run(fromId);
       q('UPDATE entries SET firm_id = ? WHERE firm_id = ?').run(toId, fromId);
       q('UPDATE pending SET firm_id = ? WHERE firm_id = ?').run(toId, fromId);
       q('DELETE FROM firms WHERE id = ?').run(fromId);
@@ -195,6 +207,30 @@ function wrap(db, now) {
         by.get(r.firm_id).push(r);
       }
       return api.firms().map((f) => ({ ...f, balance: computeBalance(by.get(f.id) || []), hasEntries: by.has(f.id) }));
+    },
+
+    // --- toptancıların geliş günleri (1 = Pazartesi ... 7 = Pazar)
+    daysOf(firmId) {
+      return q('SELECT weekday FROM firm_days WHERE firm_id = ? ORDER BY weekday').all(firmId).map((r) => r.weekday);
+    },
+    setDays(firmId, days) {
+      q('DELETE FROM firm_days WHERE firm_id = ?').run(firmId);
+      const ins = q('INSERT OR IGNORE INTO firm_days (firm_id, weekday) VALUES (?, ?)');
+      for (const d of days) ins.run(firmId, d);
+    },
+    firmsOnWeekday(weekday) {
+      return q(`SELECT f.id, f.uid, f.name, f.norm FROM firm_days d JOIN firms f ON f.id = d.firm_id
+                WHERE d.weekday = ? ORDER BY f.name COLLATE NOCASE`).all(weekday);
+    },
+    schedule() {
+      const rows = q(`SELECT f.id, f.name, d.weekday FROM firm_days d JOIN firms f ON f.id = d.firm_id
+                      ORDER BY f.name COLLATE NOCASE, d.weekday`).all();
+      const by = new Map();
+      for (const r of rows) {
+        if (!by.has(r.id)) by.set(r.id, { id: r.id, name: r.name, days: [] });
+        by.get(r.id).days.push(r.weekday);
+      }
+      return [...by.values()];
     },
 
     // --- bekleyen sorular

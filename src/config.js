@@ -22,6 +22,7 @@ export function loadConfig(env = process.env) {
     backupDir: env.BACKUP_DIR || '/data/yedek',
     backupKeep: Number(env.BACKUP_KEEP || 30),
     backupHour: Number(env.BACKUP_HOUR || 3), // İstanbul saatiyle
+    morningHour: env.MORNING_HOUR === 'off' ? null : Number(env.MORNING_HOUR || 8), // sabah mesajı saati (İstanbul)
   };
   const missing = [];
   if (!cfg.telegramToken) missing.push('TELEGRAM_BOT_TOKEN');
